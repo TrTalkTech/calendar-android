@@ -148,6 +148,8 @@
     <string name="app_settings_cancelled_events_hint">Встречи, которые отменил организатор (Canceled / Отменено). По умолчанию скрыты.</string>
     <string name="field_url">URL</string>
     <string name="field_notes">Заметки</string>
+    <string name="event_notes_expand">Показать полностью</string>
+    <string name="event_notes_collapse">Свернуть</string>
     <string name="value_none">Нет</string>
     <string name="value_never">Никогда</string>
     <string name="repeat_every_day">Каждый день</string>

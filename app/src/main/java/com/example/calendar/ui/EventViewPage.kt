@@ -241,7 +241,8 @@ fun EventViewBody(
     val showTimeline = !allDay &&
         start.toLocalDate() == end.toLocalDate() &&
         end.isAfter(start)
-    val showExtras = repeatLabel != null || url.isNotBlank() || notes.isNotBlank()
+    val showExtras = repeatLabel != null || url.isNotBlank()
+    val trimmedNotes = notes.trim()
 
     Column(
         modifier = modifier.padding(horizontal = 16.dp),
@@ -391,6 +392,10 @@ fun EventViewBody(
             )
         }
 
+        if (trimmedNotes.isNotEmpty()) {
+            EventNotesCard(notes = trimmedNotes)
+        }
+
         if (showExtras) {
             ViewCard {
                 var drewRow = false
@@ -439,21 +444,6 @@ fun EventViewBody(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MacColors.accentBlue,
-                    )
-                    drewRow = true
-                }
-                if (notes.isNotBlank()) {
-                    if (drewRow || repeatLabel != null || url.isNotBlank()) {
-                        HorizontalDivider(
-                            color = MacColors.separator,
-                            modifier = Modifier.padding(start = 16.dp),
-                        )
-                    }
-                    LinkedNoteText(
-                        text = notes.trim(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
                     )
                 }
             }
@@ -1062,10 +1052,55 @@ private data class AttendeeRow(
 
 private val noteUrlPattern = Regex("""(?i)\b((?:https?://|www\.)\S+)""")
 
+/** Свёрнутый блок заметок: фиксированное число строк, дальше — «Показать полностью». */
+private const val EventNotesCollapsedMaxLines = 7
+
+@Composable
+private fun EventNotesCard(notes: String) {
+    var expanded by remember(notes) { mutableStateOf(false) }
+    var overflows by remember(notes) { mutableStateOf(false) }
+    ViewCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.field_notes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MacColors.secondaryLabel,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LinkedNoteText(
+                text = notes,
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = if (expanded) Int.MAX_VALUE else EventNotesCollapsedMaxLines,
+                onOverflowChange = { overflows = it },
+            )
+            if (overflows || expanded) {
+                Text(
+                    text = stringResource(
+                        if (expanded) R.string.event_notes_collapse else R.string.event_notes_expand,
+                    ),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .clickable { expanded = !expanded },
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        color = MacColors.accentBlue,
+                    ),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun LinkedNoteText(
     text: String,
     modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    onOverflowChange: ((Boolean) -> Unit)? = null,
 ) {
     val linkColor = MacColors.accentBlue
     val annotated = buildAnnotatedString {
@@ -1094,6 +1129,11 @@ private fun LinkedNoteText(
             text = annotated,
             style = MaterialTheme.typography.bodyLarge,
             color = MacColors.primaryLabel,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { layout ->
+                onOverflowChange?.invoke(layout.hasVisualOverflow)
+            },
         )
     }
 }
