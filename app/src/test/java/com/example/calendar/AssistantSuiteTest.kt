@@ -1,0 +1,435 @@
+package com.example.calendar
+
+import com.example.calendar.data.AssistantIntent
+import com.example.calendar.data.AssistantReports
+import com.example.calendar.data.AssistantRouter
+import com.example.calendar.data.CalendarEvent
+import com.example.calendar.data.EventFormDraft
+import com.example.calendar.data.EventInvitee
+import com.example.calendar.data.ParsedQuickEvent
+import com.example.calendar.data.QuickEventParser
+import com.example.calendar.data.TimesheetReport
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+class AssistantSuiteTest {
+
+    private val now = LocalDateTime.of(2026, 12, 3, 10, 15) // Thursday
+    private val monday = LocalDate.of(2026, 11, 30)
+    private val zone = ZoneId.of("Europe/Moscow")
+
+    @Test
+    fun parser_recognizesUppercaseDayAndFractionalHours() {
+        assertParsed("Совещание ПОСЛЕЗАВТРА В 14.45 НА 1,5 ЧАСА!", "Совещание",
+            LocalDateTime.of(2026, 12, 5, 14, 45), 90, date = true, time = true, duration = true)
+    }
+
+    @Test
+    fun parser_usesSameWeekdayAndKeepsExplicitPastTime() {
+        assertParsed("Планирование в четверг в 08:15", "Планирование",
+            now.toLocalDate().atTime(8, 15), 60, date = true, time = true)
+    }
+
+    @Test
+    fun parser_rollsPastTimeWithoutExplicitDateToTomorrow() {
+        assertParsed("Планирование в 08:15", "Планирование",
+            now.toLocalDate().plusDays(1).atTime(8, 15), 60, time = true)
+    }
+
+    @Test
+    fun parser_numericTimeOverridesDayPartAndMidnightCrossingPreservesDuration() {
+        assertParsed("Калибровка сегодня вечером в 23:45 на полчаса", "Калибровка",
+            now.toLocalDate().atTime(23, 45), 30, date = true, time = true, duration = true)
+    }
+
+    @Test
+    fun parser_defaultsToNextWholeHourAndRecognizesMinimumDuration() {
+        assertParsed("Проверка на 2 минуты", "Проверка",
+            now.toLocalDate().atTime(11, 0), 5, duration = true)
+    }
+
+    @Test
+    fun parser_keepsInvalidClockTextAndDoesNotMatchInsideCyrillicWords() {
+        assertParsed("Завтрак в 25:70", "Завтрак в 25:70",
+            now.toLocalDate().atTime(11, 0), 60)
+    }
+
+    @Test
+    fun parser_unresolvedInviteesStayInParseAndDraft() {
+        val contact = EventInvitee(email = "anna@example.com", name = "Анной")
+        val parsed = assertParsed(
+            "Назначь встречу: планирование с АННОЙ с Олегом с командой завтра в 15:00",
+            "Планирование", now.toLocalDate().plusDays(1).atTime(15, 0), 60,
+            date = true, time = true, contacts = listOf(contact),
+            attendees = listOf(contact, EventInvitee(email = "", name = "Олегом")),
+        )
+        assertEquals(
+            EventFormDraft(
+                "Планирование", "", "", "", false, parsed.start, parsed.end,
+                7L, attendees = listOf(contact, EventInvitee(email = "", name = "Олегом")),
+            ),
+            QuickEventParser.toDraft(parsed, 7L),
+        )
+    }
+
+    @Test
+    fun parser_rejectsBlankButFallsBackMeetingTitle() {
+        assertNull(" \t ", QuickEventParser.parse(" \t ", now))
+        assertParsed(
+            "Создай встречу завтра в 15:00",
+            "Встреча",
+            now.toLocalDate().plusDays(1).atTime(15, 0),
+            60,
+            date = true,
+            time = true,
+        )
+    }
+
+    @Test
+    fun parser_titleFallbackForCallWithPerson() {
+        assertParsed(
+            "Созвон с Петей в 10",
+            "Созвон",
+            now.toLocalDate().plusDays(1).atTime(10, 0), // 10:00 already past → tomorrow
+            60,
+            time = true,
+            attendees = listOf(EventInvitee(email = "", name = "Петей")),
+        )
+    }
+
+    @Test
+    fun parser_intervalFromToAndNumericDate() {
+        assertParsed(
+            "Завтра с 10 до 11:30",
+            "Встреча",
+            now.toLocalDate().plusDays(1).atTime(10, 0),
+            90,
+            date = true,
+            time = true,
+            duration = true,
+        )
+        // Title blank → fallback; named date 15 декабря 2026
+        assertParsed(
+            "Демо 15 декабря в 14:00",
+            "Демо",
+            LocalDateTime.of(2026, 12, 15, 14, 0),
+            60,
+            date = true,
+            time = true,
+        )
+        assertParsed(
+            "Созвон 12.12 в 10",
+            "Созвон",
+            LocalDateTime.of(2026, 12, 12, 10, 0),
+            60,
+            date = true,
+            time = true,
+        )
+    }
+
+    @Test
+    fun parser_relativeInDaysAndShortWeekdayRange() {
+        assertParsed(
+            "Созвон в 3 дня в 11",
+            "Созвон",
+            now.toLocalDate().plusDays(3).atTime(11, 0),
+            60,
+            date = true,
+            time = true,
+        )
+        assertParsed(
+            "Синк пн 10-11",
+            "Синк",
+            LocalDateTime.of(2026, 12, 7, 10, 0), // next Monday from Thu 3 Dec
+            60,
+            date = true,
+            time = true,
+            duration = true,
+        )
+        assertParsed(
+            "Митинг через час",
+            "Митинг",
+            now.plusHours(1).withSecond(0).withNano(0),
+            60,
+            date = true,
+            time = true,
+        )
+        assertParsed(
+            "Обед завтра в полдень",
+            "Обед",
+            now.toLocalDate().plusDays(1).atTime(12, 0),
+            60,
+            date = true,
+            time = true,
+        )
+    }
+
+    @Test
+    fun router_prioritizesTimesheetOverSummary() {
+        assertRoute("СВОДКА: сколько часов за неделю?", AssistantIntent.TimesheetWeek)
+        assertRoute("Отчёт по часам", AssistantIntent.TimesheetWeek)
+    }
+
+    @Test
+    fun router_matchesRussianSummaryInflection() {
+        assertRoute("Покажи ИТОГИ НЕДЕЛИ!", AssistantIntent.SummarizeWeek)
+    }
+
+    @Test
+    fun router_trimsSearchQuotesAndGenericEventWords() {
+        assertRoute("  НАЙДИ   событие: «Бюджет Work»  ", AssistantIntent.Search("Бюджет Work"))
+        assertRoute("Где встреча «Обед»", AssistantIntent.Search("Обед"))
+    }
+
+    @Test
+    fun router_listsTasksOnlyForRecognizedWholeInput() {
+        assertRoute("  ЗАДАЧИ на СЕГОДНЯ  ", AssistantIntent.ListTasks)
+        assertRoute("Мои задачи", AssistantIntent.ListTasks)
+        assertUnrecognized("Задачник")
+    }
+
+    @Test
+    fun router_extractsTaskTitleAndDateWithoutCreatingAnEvent() {
+        val today = now.toLocalDate()
+        assertRoute("ДОБАВЬ задачу завтра: «собрать отчёт»",
+            AssistantIntent.CreateTask("Собрать отчёт", today.plusDays(1)))
+        assertRoute("создай задачу купить молоко сегодня",
+            AssistantIntent.CreateTask("Купить молоко", today))
+        assertRoute("создай задачу купить чай", AssistantIntent.CreateTask("Купить чай", today))
+    }
+
+    @Test
+    fun router_extractsCompletionQueryWithoutChangingCase() {
+        assertRoute("СДЕЛАЛА задачу «Work»", AssistantIntent.CompleteTask("Work"))
+        assertRoute("Отметь задачу   \"Купить  молоко\"", AssistantIntent.CompleteTask("Купить молоко"))
+    }
+
+    @Test
+    fun router_returnsSpecificHelpForMissingArguments() {
+        assertRoute(" \t ", AssistantIntent.Help("Напишите запрос: встречу, сводку недели, поиск или задачи."))
+        assertRoute("Найди встречу", AssistantIntent.Help("Что искать? Например: «найди бюджет» или «найди Иванова»."))
+        assertRoute("Создай задачу завтра",
+            AssistantIntent.Help("Укажите текст задачи: «создай задачу Купить молоко»."))
+        assertRoute("Закрой задачу", AssistantIntent.Help("Укажите название задачи: «отметь задачу Купить молоко»."))
+    }
+
+    @Test
+    fun router_doesNotCreateEventsForUnrelatedOrDurationOnlyText() {
+        listOf("Привет", "Проверка на 20 минут", "Поисковик").forEach(::assertUnrecognized)
+    }
+
+    @Test
+    fun router_antiCreateEventAndAgendaAndRefuse() {
+        assertTrue(
+            "перенеси",
+            AssistantRouter.route("Перенеси встречу завтра на 15:00", now) is AssistantIntent.Clarify,
+        )
+        assertTrue(
+            "отмени",
+            AssistantRouter.route("Отмени встречу завтра в 10", now) is AssistantIntent.Clarify,
+        )
+        assertTrue(
+            "свободен",
+            AssistantRouter.route("Свободен ли я завтра в 10?", now) is AssistantIntent.Clarify,
+        )
+        assertTrue(
+            "не создавай",
+            AssistantRouter.route("Не создавай встречу завтра в 10", now) is AssistantIntent.Clarify,
+        )
+        assertTrue(
+            "удали всё",
+            AssistantRouter.route("Удали все встречи", now) is AssistantIntent.Refuse,
+        )
+        assertEquals(
+            AssistantIntent.SummarizeDay(now.toLocalDate().plusDays(1)),
+            AssistantRouter.route("Что у меня завтра в 10?", now),
+        )
+        assertEquals(
+            AssistantIntent.SummarizeDay(now.toLocalDate()),
+            AssistantRouter.route("Что сегодня?", now),
+        )
+        assertTrue(
+            "открой",
+            AssistantRouter.route("Открой пятницу", now) is AssistantIntent.Clarify,
+        )
+    }
+
+    @Test
+    fun router_implicitTaskFromRemindNeed() {
+        assertEquals(
+            AssistantIntent.CreateTask("Позвонить маме", now.toLocalDate().plusDays(1)),
+            AssistantRouter.route("Напомни завтра позвонить маме", now),
+        )
+        assertEquals(
+            AssistantIntent.CreateTask("Купить молоко", now.toLocalDate()),
+            AssistantRouter.route("Надо купить молоко", now),
+        )
+        assertEquals(
+            AssistantIntent.CreateTask("Сдать отчёт", now.toLocalDate()),
+            AssistantRouter.route("Не забыть сдать отчёт", now),
+        )
+    }
+
+    @Test
+    fun router_acceptsEventKeywordWithoutDateAndUsesDefaultCalendar() {
+        val start = now.toLocalDate().atTime(11, 0)
+        val parsed = ParsedQuickEvent("Йога", start, start.plusHours(1))
+        val draft = EventFormDraft("Йога", "", "", "", false, start, start.plusHours(1), 7L)
+        assertEquals(AssistantIntent.CreateEvent(draft, parsed), AssistantRouter.route("йога", now, 7L))
+    }
+
+    @Test
+    fun summary_countsAllEventsButOnlyClassifiesTimedAndOrdersDayEvents() {
+        val cancelled = event(1, "Отменено: Демо", 0, 660, 30)
+        val sync = event(2, "Синк", 0, 540, 30, recurring = true)
+        val untitled = event(3, "", 1, 540, 60)
+        val dayOff = event(4, "Выходной", 6, 0, 1440, allDay = true)
+        val report = AssistantReports.weekSummary(
+            listOf(cancelled, sync, untitled, dayOff), monday, zone,
+        )
+        assertEquals(monday, report.weekStart)
+        assertEquals(monday.plusDays(6), report.weekEnd)
+        assertEquals(4, report.totalEvents)
+        assertEquals(1, report.recurring)
+        assertEquals(2, report.oneOff)
+        assertEquals(1, report.cancelled)
+        assertEquals(7, report.days.size)
+        assertEquals(listOf(monday, monday.plusDays(1), monday.plusDays(6)),
+            report.days.filter { it.events.isNotEmpty() }.map { it.date })
+        assertEquals(listOf(sync.eventId, cancelled.eventId),
+            report.days[0].events.map { it.event.eventId })
+        assertEquals(listOf(false, true), report.days[0].events.map { it.isCancelled })
+        assertEquals(untitled.eventId, report.days[1].events.single().event.eventId)
+        assertTrue(report.days[6].events.single().event.allDay)
+        assertTrue(report.days.slice(2..5).all { it.events.isEmpty() })
+    }
+
+    @Test
+    fun summary_emptyWeekReportsSevenEmptyDays() {
+        val report = AssistantReports.weekSummary(emptyList(), monday, zone)
+        assertEquals(listOf(0, 0, 0, 0),
+            listOf(report.totalEvents, report.recurring, report.oneOff, report.cancelled))
+        assertEquals(7, report.days.size)
+        assertEquals((0..6).map { monday.plusDays(it.toLong()) }, report.days.map { it.date })
+        assertTrue(report.days.all { it.events.isEmpty() })
+    }
+
+    @Test
+    fun summary_keepsAllEventsForBusyDayAndPreservesRecurringInstances() {
+        val busy = (1..8).map { event(it.toLong(), "Встреча $it", 2, 540 + it * 30L, 25) }
+        val first = event(100, "Стендап", 0, 540, 15, recurring = true)
+        val second = event(100, "Стендап", 2, 540, 15, recurring = true)
+        val report = AssistantReports.weekSummary(busy + first + second, monday, zone)
+        assertEquals(9, report.days[2].events.size)
+        assertEquals(listOf(first.beginMillis, second.beginMillis),
+            report.days.flatMap { day -> day.events.map { it.event } }
+                .filter { it.eventId == 100L }
+                .map { it.beginMillis })
+        assertEquals(8, busy.size)
+    }
+
+    @Test
+    fun timesheet_groupsIdenticalTitlesAndSkipsAllDayAndNonPositiveIntervals() {
+        val report = AssistantReports.timesheet(
+            listOf(
+                event(1, "Синк", 0, 540, 30),
+                event(2, "Синк", 2, 540, 45, recurring = true),
+                event(3, "", 2, 600, 20),
+                event(4, "Выходной", 2, 0, 1440, allDay = true),
+                event(5, "Короткое событие на весь день", 2, 0, 60, allDay = true),
+                event(6, "Нулевая длительность", 2, 720, 0),
+                event(7, "Инвертированный интервал", 2, 720, -5),
+            ), monday, zone,
+        )
+        assertEquals(monday, report.weekStart)
+        assertEquals(monday.plusDays(6), report.weekEnd)
+        assertEquals(95L, report.totalMinutes)
+        assertEquals(daysWith(0 to 30L, 2 to 65L), report.byDay)
+        assertEquals(listOf(TimesheetReport.TitleHours("Синк", 75),
+            TimesheetReport.TitleHours("Без названия", 20)), report.byTitle)
+    }
+
+    @Test
+    fun reports_groupByLocalDayEvenWhenUtcDateIsPreviousDay() {
+        val earlyMonday = event(1, "Ранний синк", 0, 30, 45)
+        val summary = AssistantReports.weekSummary(listOf(earlyMonday), monday, zone)
+        val timesheet = AssistantReports.timesheet(listOf(earlyMonday), monday, zone)
+        assertEquals(monday, summary.days.first().date)
+        assertEquals("Ранний синк", summary.days.first().events.single().event.title)
+        assertEquals(daysWith(0 to 45L), timesheet.byDay)
+    }
+
+    @Test
+    fun timesheet_capsDescendingTitleBreakdownWithoutDroppingTimeFromTotals() {
+        val events = (1..13).map { event(it.toLong(), "Встреча $it", 0, 540, it.toLong()) }
+        val report = AssistantReports.timesheet(events, monday, zone)
+        assertEquals(91L, report.totalMinutes)
+        assertEquals(daysWith(0 to 91L), report.byDay)
+        assertEquals((13 downTo 2).map { TimesheetReport.TitleHours("Встреча $it", it.toLong()) },
+            report.byTitle)
+    }
+
+    @Test
+    fun timesheet_emptyWeekKeepsDaysAndFormatsHours() {
+        val report = AssistantReports.timesheet(emptyList(), monday, zone)
+        assertEquals(0L, report.totalMinutes)
+        assertEquals(daysWith(), report.byDay)
+        assertEquals(emptyList<TimesheetReport.TitleHours>(), report.byTitle)
+        mapOf(0L to "0м", 20L to "20м", 120L to "2ч", 95L to "1ч 35м").forEach { (minutes, text) ->
+            assertEquals("$minutes minutes", text, AssistantReports.formatHours(minutes))
+        }
+    }
+
+    private fun assertParsed(
+        input: String, title: String, start: LocalDateTime, minutes: Long,
+        date: Boolean = false, time: Boolean = false, duration: Boolean = false,
+        contacts: List<EventInvitee> = emptyList(),
+        attendees: List<EventInvitee> = emptyList(),
+        end: LocalDateTime? = null,
+    ): ParsedQuickEvent {
+        val expected = ParsedQuickEvent(
+            title, start, end ?: start.plusMinutes(minutes), attendees = attendees,
+            recognizedDate = date, recognizedTime = time, recognizedDuration = duration,
+        )
+        assertEquals(input, expected, QuickEventParser.parse(input, now, contacts))
+        return expected
+    }
+
+    private fun assertRoute(input: String, expected: AssistantIntent) {
+        assertEquals(input, expected, AssistantRouter.route(input, now))
+    }
+
+    private fun assertUnrecognized(input: String) {
+        assertRoute(input, AssistantIntent.Help(
+            "Не понял запрос. Примеры: «Обед завтра в 12:30», «Что завтра», «Что на этой неделе», «Таймшит за неделю», «Найди бюджет», «Задачи на сегодня».",
+        ))
+    }
+
+    private fun daysWith(vararg minutesByOffset: Pair<Int, Long>): List<TimesheetReport.DayHours> {
+        val minutes = minutesByOffset.toMap()
+        return (0..6).map { TimesheetReport.DayHours(monday.plusDays(it.toLong()), minutes[it] ?: 0L) }
+    }
+
+    private fun event(
+        id: Long, title: String, dayOffset: Long, startMinute: Long, duration: Long,
+        allDay: Boolean = false, recurring: Boolean = false,
+    ): CalendarEvent {
+        val start = monday.plusDays(dayOffset).atStartOfDay(zone).plusMinutes(startMinute)
+        return CalendarEvent(
+            eventId = id,
+            title = title,
+            beginMillis = start.toInstant().toEpochMilli(),
+            endMillis = start.plusMinutes(duration).toInstant().toEpochMilli(),
+            allDay = allDay,
+            calendarId = 7L,
+            calendarName = "Work",
+            color = null,
+            isRecurring = recurring,
+        )
+    }
+}

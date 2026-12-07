@@ -184,7 +184,10 @@ def launch_app() -> None:
     time.sleep(0.4)
     adb("shell", "am", "start", "-n", f"{PKG}/{ACTIVITY}", timeout=15)
     wait_dump(
-        lambda r: has_text(r, "Сегодня") or has_text(r, "Календарь") or has_text(r, "Настройки"),
+        lambda r: has_text(r, "Сегодня")
+        or has_text(r, "Календарь")
+        or has_text(r, "Задачи")
+        or has_text(r, "Ассистент"),
         timeout=12,
     )
 
@@ -208,11 +211,16 @@ def go_home() -> ET.Element:
             tap_text("Отмена")
             continue
         if has_text(root, "Профили") or has_text(root, "Оформление") or has_text(root, "Светлое"):
-            tap_text("Календарь")
+            if has_text(root, "Закрыть"):
+                tap_text("Закрыть")
+            else:
+                back()
             time.sleep(0.45)
             continue
         if has_text(root, "Новая задача") or (
-            has_text(root, "Задачи") and not has_text(root, "Сегодня")
+            has_text(root, "Задачи")
+            and has_text(root, "Ассистент")
+            and not has_text(root, "Сегодня")
         ):
             tap_text("Календарь")
             time.sleep(0.45)

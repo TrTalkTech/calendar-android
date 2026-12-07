@@ -24,8 +24,8 @@ android {
         applicationId = "ru.laktapp.calendar"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.05.2"
+        versionCode = 9
+        versionName = "1.05.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
