@@ -34,6 +34,7 @@
     <string name="assistant_recognized">Распознано</string>
     <string name="assistant_add_event">Добавить в календарь</string>
     <string name="assistant_event_added">Встреча добавлена</string>
+    <string name="assistant_day_title">День · %1$s</string>
     <string name="assistant_week_title">Неделя %1$s</string>
     <string name="assistant_week_stats">Всего %1$d · регулярные %2$d · разовые %3$d · отменённые %4$d</string>
     <string name="assistant_week_day_empty">%1$s · Нет встреч</string>

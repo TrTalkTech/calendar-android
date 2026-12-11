@@ -317,6 +317,23 @@ class AssistantSuiteTest {
         assertEquals(7, report.days.size)
         assertEquals((0..6).map { monday.plusDays(it.toLong()) }, report.days.map { it.date })
         assertTrue(report.days.all { it.events.isEmpty() })
+        assertTrue(!AssistantReports.isDaySummary(report))
+    }
+
+    @Test
+    fun daySummary_isSingleDayAndNotWeekSpan() {
+        val tomorrow = now.toLocalDate().plusDays(1) // Friday 2026-12-04
+        val sync = event(2, "Синк", 4, 540, 30, recurring = true) // offset from monday → Fri
+        val report = AssistantReports.daySummary(listOf(sync), tomorrow, zone)
+        assertEquals(tomorrow, report.weekStart)
+        assertEquals(tomorrow, report.weekEnd)
+        assertTrue(AssistantReports.isDaySummary(report))
+        assertEquals(1, report.days.size)
+        assertEquals(tomorrow, report.days.single().date)
+        assertEquals(listOf(sync.eventId), report.days.single().events.map { it.event.eventId })
+        // Week span for this date would be "4–10 дек"; day summary must not look like that.
+        assertTrue(RussianDateFormat.weekSpanHeader(report.weekStart).contains("–"))
+        assertEquals(report.weekStart, report.weekEnd)
     }
 
     @Test

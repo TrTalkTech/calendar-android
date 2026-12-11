@@ -38,6 +38,38 @@ data class TimesheetReport(
 
 object AssistantReports {
 
+    /** Single-day AgendaDay report: [weekStart] == [weekEnd] == [date]. */
+    fun daySummary(
+        events: List<CalendarEvent>,
+        date: LocalDate,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): WeekSummaryReport {
+        val timed = events.filterNot { it.allDay }
+        val recurring = timed.count { it.isRecurring }
+        val oneOff = timed.size - recurring
+        val cancelled = events.count { EventCancelled.isCancelledTitle(it.title) }
+        val dayEvents = events
+            .filter { eventDay(it, zone) == date }
+            .map { WeekSummaryEvent(it, EventCancelled.isCancelledTitle(it.title)) }
+            .sortedWith(
+                compareBy<WeekSummaryEvent> { it.isCancelled }
+                    .thenBy { !it.event.allDay }
+                    .thenBy { it.event.beginMillis },
+            )
+        return WeekSummaryReport(
+            weekStart = date,
+            weekEnd = date,
+            totalEvents = events.size,
+            recurring = recurring,
+            oneOff = oneOff.coerceAtLeast(0),
+            cancelled = cancelled,
+            days = listOf(WeekSummaryDay(date, dayEvents)),
+        )
+    }
+
+    fun isDaySummary(report: WeekSummaryReport): Boolean =
+        report.weekStart == report.weekEnd
+
     fun weekSummary(
         events: List<CalendarEvent>,
         weekStart: LocalDate,

@@ -36,7 +36,6 @@ import com.example.calendar.data.ProductionCalendarPreferences
 import com.example.calendar.data.ProductionCalendarRepository
 import com.example.calendar.data.ProductionDay
 import com.example.calendar.data.VisibleCalendarsPreferences
-import com.example.calendar.data.WeekSummaryDay
 import com.example.calendar.data.WritableCalendar
 import com.example.calendar.data.filterIdsForEventLists
 import com.example.calendar.data.isHiddenExchangeTask
@@ -954,15 +953,12 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             }
             is AssistantIntent.SummarizeDay -> {
                 val events = loadDayEvents(intent.date)
-                val report = AssistantReports.weekSummary(events, intent.date, dayZone).let { full ->
-                    full.copy(
-                        weekEnd = intent.date,
-                        days = full.days.filter { it.date == intent.date }.ifEmpty {
-                            listOf(WeekSummaryDay(intent.date, emptyList()))
-                        },
-                    )
-                }
-                appendAssistant(AssistantChatItem.WeekSummary(nextAssistantId(), report))
+                appendAssistant(
+                    AssistantChatItem.WeekSummary(
+                        nextAssistantId(),
+                        AssistantReports.daySummary(events, intent.date, dayZone),
+                    ),
+                )
             }
             AssistantIntent.SummarizeWeek, AssistantIntent.TimesheetWeek -> {
                 val weekStart = currentWeekStart()

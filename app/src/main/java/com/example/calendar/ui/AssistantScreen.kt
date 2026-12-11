@@ -373,10 +373,17 @@ private fun WeekSummaryCard(
             .padding(14.dp),
     ) {
         Text(
-            text = stringResource(
-                R.string.assistant_week_title,
-                RussianDateFormat.weekSpanHeader(report.weekStart),
-            ),
+            text = if (AssistantReports.isDaySummary(report)) {
+                stringResource(
+                    R.string.assistant_day_title,
+                    weekSummaryDayLabel(report.weekStart),
+                )
+            } else {
+                stringResource(
+                    R.string.assistant_week_title,
+                    RussianDateFormat.weekSpanHeader(report.weekStart),
+                )
+            },
             fontWeight = FontWeight.SemiBold,
             color = MacColors.primaryLabel,
         )
