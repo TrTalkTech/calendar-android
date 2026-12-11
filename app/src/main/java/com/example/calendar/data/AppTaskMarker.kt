@@ -71,6 +71,13 @@ object AppTaskMarker {
         markedIds: Set<Long>,
     ): Boolean {
         if (event.eventId in markedIds) return true
-        return CalendarTaskRepository.hasDonePrefix(event.title)
+        return hasDonePrefix(event.title)
     }
+}
+
+private val DONE_PREFIXES = listOf("✓ ", "✔ ", "☑ ", "✓", "✔", "☑")
+
+private fun hasDonePrefix(title: String): Boolean {
+    val trimmed = title.trimStart()
+    return DONE_PREFIXES.any { trimmed.startsWith(it) }
 }

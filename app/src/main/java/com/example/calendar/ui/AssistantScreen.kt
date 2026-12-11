@@ -637,7 +637,7 @@ private fun TaskResultsCard(tasks: List<CalendarTask>, today: LocalDate) {
             fontWeight = FontWeight.SemiBold,
             color = MacColors.primaryLabel,
         )
-        val open = tasks.filterNot { it.done }.sortedBy { it.date }
+        val open = tasks.filterNot { it.done }.sortedWith(compareBy(nullsLast()) { it.date })
         if (open.isEmpty()) {
             Text(
                 text = stringResource(R.string.tasks_empty),
@@ -648,6 +648,7 @@ private fun TaskResultsCard(tasks: List<CalendarTask>, today: LocalDate) {
             open.take(20).forEach { task ->
                 val due = task.date
                 val dueLabel = when {
+                    due == null -> ""
                     due.isBefore(today) -> " · ${stringResource(R.string.tasks_section_overdue)}"
                     due == today -> " · ${stringResource(R.string.tasks_section_today)}"
                     else -> " · ${RussianDateFormat.dayAndMonthGenitive(due)}"

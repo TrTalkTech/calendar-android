@@ -36,6 +36,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.calendar.R
 import com.example.calendar.appVersionName
+import com.example.calendar.notex.NoteViewModel
+import com.example.calendar.notex.ui.NoteXTheme
+import com.example.calendar.notex.ui.NotexArchiveSettings
+import com.example.calendar.notex.ui.NotexS3Settings
+import com.example.calendar.notex.ui.ThemeMode as NoteXThemeMode
 import com.example.calendar.data.AppAccentColor
 import com.example.calendar.data.AppThemeMode
 import com.example.calendar.data.AttachmentOpenPreferences
@@ -45,6 +50,7 @@ import com.example.calendar.widget.DateWidgetShapePreferences
 
 @Composable
 fun AppSettingsSheet(
+    notesModel: NoteViewModel,
     themeMode: AppThemeMode,
     onThemeModeChange: (AppThemeMode) -> Unit,
     accentColor: AppAccentColor,
@@ -67,6 +73,7 @@ fun AppSettingsSheet(
         dragHandle = { BottomSheetDefaults.DragHandle() },
     ) {
         AppSettingsPage(
+            notesModel = notesModel,
             themeMode = themeMode,
             onThemeModeChange = onThemeModeChange,
             accentColor = accentColor,
@@ -84,6 +91,7 @@ fun AppSettingsSheet(
 
 @Composable
 fun AppSettingsPage(
+    notesModel: NoteViewModel,
     themeMode: AppThemeMode,
     onThemeModeChange: (AppThemeMode) -> Unit,
     accentColor: AppAccentColor,
@@ -172,6 +180,21 @@ fun AppSettingsPage(
             onShowCancelledChange = onShowCancelledEventsChange,
             modifier = Modifier.padding(bottom = 8.dp),
         )
+
+        val noteTheme = when (themeMode) {
+            AppThemeMode.LIGHT -> NoteXThemeMode.Light
+            AppThemeMode.DARK -> NoteXThemeMode.Dark
+            AppThemeMode.SYSTEM -> NoteXThemeMode.System
+        }
+        NoteXTheme(mode = noteTheme, applySystemBars = false) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                NotexArchiveSettings(notesModel)
+                NotexS3Settings(notesModel)
+            }
+        }
 
         TextButton(
             onClick = { aboutDestination = "about" },

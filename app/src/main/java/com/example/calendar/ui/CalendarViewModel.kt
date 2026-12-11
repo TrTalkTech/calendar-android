@@ -28,7 +28,9 @@ import com.example.calendar.data.CalendarEventWriter
 import com.example.calendar.data.CalendarProviderWarmup
 import com.example.calendar.data.CalendarRepository
 import com.example.calendar.data.CalendarTask
-import com.example.calendar.data.CalendarTaskRepository
+import com.example.calendar.notex.NoteViewModel
+import com.example.calendar.notex.data.isTask
+import com.example.calendar.notex.notes.TaskMeta
 import com.example.calendar.data.ContactBirthdaysRepository
 import com.example.calendar.data.CancelledEventsPreferences
 import com.example.calendar.data.EventFormDraft
@@ -62,6 +64,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.WeekFields
 import java.util.Locale
+import java.util.UUID
 
 enum class CalendarMode {
     Year,
@@ -82,7 +85,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val cancelledEventsPreferences = CancelledEventsPreferences(application)
     private val bootstrapPreferences = CalendarBootstrapPreferences(application)
     private val eventWriter = CalendarEventWriter(application.contentResolver)
-    private val taskRepository = CalendarTaskRepository(application.contentResolver, eventWriter)
     private val contactBirthdays = ContactBirthdaysRepository(
         application.contentResolver,
         application.applicationContext,
@@ -144,14 +146,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val _deviceCalendarsLoadFailed = MutableStateFlow(false)
     val deviceCalendarsLoadFailed: StateFlow<Boolean> = _deviceCalendarsLoadFailed.asStateFlow()
 
-    private val _tasks = MutableStateFlow<List<CalendarTask>>(emptyList())
-    val tasks: StateFlow<List<CalendarTask>> = _tasks.asStateFlow()
-
-    private val _tasksLoading = MutableStateFlow(false)
-    val tasksLoading: StateFlow<Boolean> = _tasksLoading.asStateFlow()
-
-    private val _isRefreshingTasks = MutableStateFlow(false)
-    val isRefreshingTasks: StateFlow<Boolean> = _isRefreshingTasks.asStateFlow()
+    private var notesModel: NoteViewModel? = null
 
     private val _assistantMessages = MutableStateFlow<List<AssistantChatItem>>(emptyList())
     val assistantMessages: StateFlow<List<AssistantChatItem>> = _assistantMessages.asStateFlow()
@@ -303,9 +298,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         _accountSlots.value = slots
         dualWriteVisibleFilter(slots, source)
     }
-
-    private fun activeTaskCalendars(calendars: List<WritableCalendar>): List<WritableCalendar> =
-        AccountSlots.taskCalendarsForActive(_accountSlots.value, calendars)
 
     private suspend fun resolveVisibleFilter(): Set<Long>? = withContext(Dispatchers.IO) {
         val calendars = runCatching { loadDeviceCalendarsFromProvider() }.getOrElse { emptyList() }
@@ -511,7 +503,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         if (selectedWasToday) {
             openMonthAt(now)
         }
-        loadTasks()
     }
 
     fun openMonthAt(date: LocalDate) {
@@ -746,97 +737,25 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         _accountSlots.value = normalized
         dualWriteVisibleFilter(normalized, calendars)
         loadEventsForSelectedDay()
-        viewModelScope.launch { reloadTasks(showLoading = false) }
         CalendarWidgets.refreshAll(getApplication())
     }
 
-    fun loadTasks() {
-        viewModelScope.launch {
-            reloadTasks(showLoading = true)
-        }
+    fun bindNotes(model: NoteViewModel) {
+        notesModel = model
     }
 
-    fun reloadTasksAfterCalendarWrite() {
-        viewModelScope.launch {
-            val taskIds = activeTaskCalendars(_deviceCalendars.value).map { it.id }.toSet()
-            val accounts = withContext(Dispatchers.IO) {
-                runCatching {
-                    CalendarProviderWarmup.requestSyncForCalendarIds(
-                        getApplication(),
-                        taskIds.ifEmpty { null },
-                    )
-                }.getOrDefault(emptyList())
-            }
-            CalendarProviderWarmup.awaitCalendarSync(accounts)
-            reloadTasks(showLoading = false)
-        }
-    }
-
-    fun refreshTasks() {
-        if (_isRefreshingTasks.value) return
-        viewModelScope.launch {
-            _isRefreshingTasks.value = true
-            try {
-                val taskIds = activeTaskCalendars(_deviceCalendars.value).map { it.id }.toSet()
-                val accounts = withContext(Dispatchers.IO) {
-                    runCatching {
-                        CalendarProviderWarmup.requestSyncForCalendarIds(
-                            getApplication(),
-                            taskIds.ifEmpty { null },
-                        )
-                    }.getOrDefault(emptyList())
-                }
-                CalendarProviderWarmup.awaitCalendarSync(accounts)
-                reloadTasks(showLoading = false)
-            } catch (_: Exception) {
-                runCatching { reloadTasks(showLoading = false) }
-            } finally {
-                _isRefreshingTasks.value = false
-            }
-        }
-    }
-
-    private suspend fun reloadTasks(showLoading: Boolean) {
-        if (showLoading) _tasksLoading.value = true
-        try {
-            val calendars = runCatching { loadDeviceCalendarsFromProvider() }.getOrElse { _deviceCalendars.value }
-            applyLoadedCalendars(calendars)
-            val source = calendars.ifEmpty { _deviceCalendars.value }
-            val loaded = withContext(Dispatchers.IO) {
-                taskRepository.queryTasks(activeTaskCalendars(source))
-            }
-            _tasks.value = loaded
-        } catch (e: Exception) {
-            Log.e(TAG, "reloadTasks failed", e)
-        } finally {
-            if (showLoading) _tasksLoading.value = false
-        }
-    }
-
-    fun setTaskDone(task: CalendarTask, done: Boolean) {
-        viewModelScope.launch {
-            val updated = _tasks.value.map { current ->
-                if (current.eventId == task.eventId) current.copy(done = done) else current
-            }
-            _tasks.value = updated
-            val ok = withContext(Dispatchers.IO) { taskRepository.setTaskDone(task.eventId, done) }
-            if (!ok) {
-                _tasks.value = _tasks.value.map { current ->
-                    if (current.eventId == task.eventId) current.copy(done = task.done) else current
-                }
-            } else {
-                reloadTasks(showLoading = false)
-            }
-        }
-    }
-
-    fun deleteTask(task: CalendarTask) {
-        viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { taskRepository.deleteTask(task.eventId) }
-            if (ok) {
-                _tasks.value = _tasks.value.filterNot { it.eventId == task.eventId }
-                reloadTasks(showLoading = false)
-            }
+    private suspend fun assistantTaskCards(): List<CalendarTask> {
+        val model = notesModel ?: return emptyList()
+        return model.tasksSnapshot().mapNotNull { note ->
+            if (!note.isTask() || note.trashed) return@mapNotNull null
+            val due = TaskMeta.normalizeDue(note.due).takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) }
+            CalendarTask(
+                eventId = 0L,
+                calendarId = 0L,
+                title = note.title.ifBlank { "Задача" },
+                date = due,
+                done = note.status == TaskMeta.DONE,
+            )
         }
     }
 
@@ -1008,56 +927,57 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             AssistantIntent.ListTasks -> {
-                reloadTasks(showLoading = false)
+                val model = notesModel
+                if (model == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Задачи ещё не готовы."),
+                    )
+                    return
+                }
                 appendAssistant(
                     AssistantChatItem.TaskResults(
                         nextAssistantId(),
-                        _tasks.value,
+                        assistantTaskCards(),
                         LocalDate.now(dayZone),
                     ),
                 )
             }
             is AssistantIntent.CreateTask -> {
-                val calendarId = AccountSlots.preferredWriteTaskCalendarId(
-                    _accountSlots.value,
-                    _deviceCalendars.value,
-                )
-                if (calendarId == null) {
+                val model = notesModel
+                if (model == null) {
                     appendAssistant(
-                        AssistantChatItem.Text(
-                            nextAssistantId(),
-                            "Календарь задач не найден. Создайте Tasks/Задачи в Outlook и дождитесь синхронизации.",
-                        ),
+                        AssistantChatItem.Text(nextAssistantId(), "Задачи ещё не готовы."),
                     )
                     return
                 }
-                val eventId = withContext(Dispatchers.IO) {
-                    taskRepository.insertTask(
-                        calendarId = calendarId,
-                        title = intent.title,
-                        date = intent.date,
-                        notes = "",
-                        reminderMinutesBefore = emptyList(),
-                    )
-                }
-                if (eventId != null) {
-                    reloadTasks(showLoading = false)
-                    appendAssistant(
-                        AssistantChatItem.Text(
-                            nextAssistantId(),
-                            "Задача «${intent.title}» добавлена на ${intent.date}.",
-                        ),
-                    )
-                } else {
-                    appendAssistant(
-                        AssistantChatItem.Text(nextAssistantId(), "Не удалось создать задачу."),
-                    )
-                }
+                model.saveTaskAwait(
+                    id = UUID.randomUUID().toString(),
+                    title = intent.title,
+                    body = "",
+                    status = TaskMeta.OPEN,
+                    due = intent.date.toString(),
+                    tags = emptyList(),
+                )
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Задача «${intent.title}» добавлена на ${intent.date}.",
+                    ),
+                )
             }
             is AssistantIntent.CompleteTask -> {
-                reloadTasks(showLoading = false)
-                val match = _tasks.value.firstOrNull {
-                    !it.done && it.title.contains(intent.query, ignoreCase = true)
+                val model = notesModel
+                if (model == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Задачи ещё не готовы."),
+                    )
+                    return
+                }
+                val match = model.tasksSnapshot().firstOrNull { note ->
+                    note.isTask() &&
+                        !note.trashed &&
+                        note.status != TaskMeta.DONE &&
+                        note.title.contains(intent.query, ignoreCase = true)
                 }
                 if (match == null) {
                     appendAssistant(
@@ -1067,22 +987,20 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         ),
                     )
                 } else {
-                    val ok = withContext(Dispatchers.IO) {
-                        taskRepository.setTaskDone(match.eventId, true)
-                    }
-                    if (ok) {
-                        reloadTasks(showLoading = false)
-                        appendAssistant(
-                            AssistantChatItem.Text(
-                                nextAssistantId(),
-                                "Готово: «${match.title}» отмечена выполненной.",
-                            ),
-                        )
-                    } else {
-                        appendAssistant(
-                            AssistantChatItem.Text(nextAssistantId(), "Не удалось отметить задачу."),
-                        )
-                    }
+                    model.saveTaskAwait(
+                        id = match.id,
+                        title = match.title,
+                        body = match.body,
+                        status = TaskMeta.DONE,
+                        due = match.due,
+                        tags = TaskMeta.list(match.tags),
+                    )
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Готово: «${match.title}» отмечена выполненной.",
+                        ),
+                    )
                 }
             }
         }
@@ -1182,7 +1100,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         mainHandler.postDelayed({
             calendarReloadScheduled = false
             loadEventsForSelectedDay()
-            loadTasks()
         }, 450)
     }
 
