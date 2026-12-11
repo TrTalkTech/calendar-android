@@ -62,6 +62,15 @@
     <string name="assistant_tasks_tomorrow_title">Задачи на завтра</string>
     <string name="assistant_tasks_overdue_title">Просроченные задачи</string>
     <string name="assistant_pick_task">Какую задачу отметить?</string>
+    <string name="assistant_series_scope_title">Повторяющаяся встреча — что изменить?</string>
+    <string name="assistant_series_this">Только это вхождение</string>
+    <string name="assistant_series_future">Это и следующие</string>
+    <string name="assistant_series_all">Всю серию</string>
+    <string name="assistant_rsvp_confirm_title">Ответ на приглашение</string>
+    <string name="assistant_rsvp_accept">Принять</string>
+    <string name="assistant_rsvp_decline">Отклонить</string>
+    <string name="assistant_rsvp_tentative">Под вопросом</string>
+    <string name="assistant_rsvp_done">Ответ сохранён</string>
     <string name="tasks_empty">Нет открытых задач.</string>
     <string name="tasks_title">Задачи</string>
     <string name="tasks_new_title">Новая задача</string>

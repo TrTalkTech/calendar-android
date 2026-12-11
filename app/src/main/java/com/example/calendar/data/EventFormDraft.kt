@@ -16,6 +16,8 @@ data class EventFormDraft(
     val calendarId: Long?,
     val attendees: List<EventInvitee> = emptyList(),
     val reminderMinutesBefore: List<Int> = emptyList(),
+    /** Android CalendarContract RRULE body (without RRULE: prefix), if any. */
+    val recurrenceRule: String? = null,
 ) {
     fun shiftedTo(date: LocalDate): EventFormDraft {
         val days = ChronoUnit.DAYS.between(start.toLocalDate(), date)

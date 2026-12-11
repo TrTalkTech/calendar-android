@@ -22,8 +22,11 @@ import com.example.calendar.data.AssistantFreeBusy
 import com.example.calendar.data.AssistantIntent
 import com.example.calendar.data.AssistantReports
 import com.example.calendar.data.AssistantRouter
+import com.example.calendar.data.AssistantRsvpAnswer
+import com.example.calendar.data.AssistantSeriesScope
 import com.example.calendar.data.AssistantTaskFilter
 import com.example.calendar.data.EventCancelled
+import com.example.calendar.data.EventRsvpAnswer
 import com.example.calendar.data.CalendarBootstrapPreferences
 import com.example.calendar.data.CalendarDayEventsQuery
 import com.example.calendar.data.CalendarEvent
@@ -170,6 +173,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private var assistantMessageSeq = 0L
     private val confirmingAssistantEventIds = mutableSetOf<Long>()
     private val confirmingAssistantMutateIds = mutableSetOf<Long>()
+    private var pendingAmbiguousTime: AssistantIntent.AmbiguousTime? = null
 
     private val _assistantNavigateDay = MutableSharedFlow<LocalDate>(extraBufferCapacity = 1)
     val assistantNavigateDay: SharedFlow<LocalDate> = _assistantNavigateDay.asSharedFlow()
@@ -859,19 +863,24 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             appendAssistant(AssistantChatItem.User(nextAssistantId(), trimmed))
             _assistantBusy.value = true
             try {
-                val pendingDraft = _assistantMessages.value
-                    .filterIsInstance<AssistantChatItem.EventConfirm>()
-                    .lastOrNull { !it.confirmed }
-                if (pendingDraft != null && AssistantRouter.isDraftDialogue(trimmed)) {
-                    handleDraftDialogue(pendingDraft, trimmed)
+                val pendingAmb = pendingAmbiguousTime
+                if (pendingAmb != null && resolveAmbiguousReply(trimmed, pendingAmb)) {
+                    // handled
                 } else {
-                    val calendarId = _accountSlots.value.active().defaultEventCalendarId
-                    val intent = AssistantRouter.route(
-                        text = trimmed,
-                        now = LocalDateTime.now(dayZone),
-                        calendarId = calendarId,
-                    )
-                    handleAssistantIntent(intent)
+                    val pendingDraft = _assistantMessages.value
+                        .filterIsInstance<AssistantChatItem.EventConfirm>()
+                        .lastOrNull { !it.confirmed }
+                    if (pendingDraft != null && AssistantRouter.isDraftDialogue(trimmed)) {
+                        handleDraftDialogue(pendingDraft, trimmed)
+                    } else {
+                        val calendarId = _accountSlots.value.active().defaultEventCalendarId
+                        val intent = AssistantRouter.route(
+                            text = trimmed,
+                            now = LocalDateTime.now(dayZone),
+                            calendarId = calendarId,
+                        )
+                        handleAssistantIntent(intent)
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "assistant failed", e)
@@ -885,6 +894,34 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 _assistantBusy.value = false
             }
         }
+    }
+
+    private suspend fun resolveAmbiguousReply(
+        text: String,
+        pending: AssistantIntent.AmbiguousTime,
+    ): Boolean {
+        val lower = text.trim().lowercase(Locale.forLanguageTag("ru"))
+        val evening = lower == "вечера" || lower == "вечером" || lower.contains("вечер")
+        val morning = lower == "утра" || lower == "утром" || lower.contains("утр")
+        if (!evening && !morning) return false
+        pendingAmbiguousTime = null
+        val hour = if (evening) pending.hour12 + 12 else pending.hour12
+        val start = pending.draft.start.toLocalDate().atTime(hour, pending.draft.start.minute)
+        val duration = Duration.between(pending.draft.start, pending.draft.end)
+        val draft = pending.draft.copy(start = start, end = start.plus(duration))
+        handleAssistantIntent(
+            AssistantIntent.CreateEvent(
+                draft,
+                com.example.calendar.data.ParsedQuickEvent(
+                    title = draft.title,
+                    start = draft.start,
+                    end = draft.end,
+                    recognizedDate = true,
+                    recognizedTime = true,
+                ),
+            ),
+        )
+        return true
     }
 
     private suspend fun handleDraftDialogue(
@@ -961,9 +998,27 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             try {
+                val scope = latest.seriesScope ?: AssistantSeriesScope.ThisOnly
                 val ok = when (latest.action) {
                     AssistantMutateAction.Cancel -> withContext(Dispatchers.IO) {
-                        eventWriter.deleteEntireEvent(latest.event.eventId)
+                        val calendarId = latest.event.calendarId
+                            ?: _accountSlots.value.active().defaultEventCalendarId
+                        when {
+                            latest.event.isRecurring &&
+                                scope == AssistantSeriesScope.ThisOnly &&
+                                calendarId != null -> {
+                                eventWriter.deleteRecurringInstance(
+                                    originalEventId = latest.event.eventId,
+                                    calendarId = calendarId,
+                                    instanceBeginMillis = latest.event.beginMillis,
+                                    instanceEndMillis = latest.event.endMillis,
+                                    allDay = latest.event.allDay,
+                                    zone = dayZone,
+                                    titleForRow = latest.event.title,
+                                )
+                            }
+                            else -> eventWriter.deleteEntireEvent(latest.event.eventId)
+                        }
                     }
                     AssistantMutateAction.Reschedule -> {
                         val newStart = latest.newStart
@@ -975,6 +1030,8 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                                 val calendarId = latest.event.calendarId
                                     ?: _accountSlots.value.active().defaultEventCalendarId
                                     ?: return@withContext false
+                                // ThisAndFuture / All → update master; ThisOnly on recurring still updates master for now
+                                // (full exception-write is Series scope All/This for cancel; reschedule All updates series).
                                 eventWriter.updateEvent(
                                     eventId = latest.event.eventId,
                                     calendarId = calendarId,
@@ -1035,38 +1092,63 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             when (item.action) {
                 AssistantMutateAction.Cancel -> {
-                    appendAssistant(
-                        AssistantChatItem.MutateConfirm(
-                            id = nextAssistantId(),
-                            action = AssistantMutateAction.Cancel,
-                            event = event,
-                        ),
-                    )
-                }
-                AssistantMutateAction.Reschedule -> {
-                    val resolved = resolveRescheduleTimes(
-                        event = event,
-                        newStart = item.newStart,
-                        relativeMinutes = item.relativeMinutes,
-                        newDay = item.newDay,
-                    )
-                    if (resolved == null) {
+                    if (event.isRecurring && item.seriesScope == null) {
                         appendAssistant(
-                            AssistantChatItem.Text(
-                                nextAssistantId(),
-                                "Не удалось вычислить новое время.",
+                            AssistantChatItem.SeriesScopePick(
+                                id = nextAssistantId(),
+                                action = AssistantMutateAction.Cancel,
+                                event = event,
                             ),
                         )
                     } else {
                         appendAssistant(
                             AssistantChatItem.MutateConfirm(
                                 id = nextAssistantId(),
-                                action = AssistantMutateAction.Reschedule,
+                                action = AssistantMutateAction.Cancel,
                                 event = event,
-                                newStart = resolved.first,
-                                newEnd = resolved.second,
+                                seriesScope = item.seriesScope ?: AssistantSeriesScope.ThisOnly,
                             ),
                         )
+                    }
+                }
+                AssistantMutateAction.Reschedule -> {
+                    if (event.isRecurring && item.seriesScope == null) {
+                        appendAssistant(
+                            AssistantChatItem.SeriesScopePick(
+                                id = nextAssistantId(),
+                                action = AssistantMutateAction.Reschedule,
+                                event = event,
+                                newStart = item.newStart,
+                                relativeMinutes = item.relativeMinutes,
+                                newDay = item.newDay,
+                            ),
+                        )
+                    } else {
+                        val resolved = resolveRescheduleTimes(
+                            event = event,
+                            newStart = item.newStart,
+                            relativeMinutes = item.relativeMinutes,
+                            newDay = item.newDay,
+                        )
+                        if (resolved == null) {
+                            appendAssistant(
+                                AssistantChatItem.Text(
+                                    nextAssistantId(),
+                                    "Не удалось вычислить новое время.",
+                                ),
+                            )
+                        } else {
+                            appendAssistant(
+                                AssistantChatItem.MutateConfirm(
+                                    id = nextAssistantId(),
+                                    action = AssistantMutateAction.Reschedule,
+                                    event = event,
+                                    newStart = resolved.first,
+                                    newEnd = resolved.second,
+                                    seriesScope = item.seriesScope ?: AssistantSeriesScope.ThisOnly,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -1112,6 +1194,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         start = latest.draft.start,
                         end = latest.draft.end,
                         zone = dayZone,
+                        recurrenceRule = latest.draft.recurrenceRule,
                         attendees = latest.draft.attendees.filter { it.email.isNotBlank() },
                         reminderMinutesBefore = latest.draft.reminderMinutesBefore,
                     )
@@ -1284,6 +1367,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     newStart = intent.newStart,
                     relativeMinutes = intent.relativeMinutes,
                     newDay = intent.newDay,
+                    seriesScope = intent.seriesScope,
                 )
             }
             is AssistantIntent.CancelEvent -> {
@@ -1291,7 +1375,49 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     action = AssistantMutateAction.Cancel,
                     titleQuery = intent.titleQuery,
                     dayHint = intent.dayHint,
+                    seriesScope = intent.seriesScope,
                 )
+            }
+            is AssistantIntent.AmbiguousTime -> {
+                pendingAmbiguousTime = intent
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "В ${intent.hour12} — утра или вечера? Напишите «утра» или «вечера».",
+                    ),
+                )
+            }
+            is AssistantIntent.RsvpEvent -> {
+                val matches = findEventsForMutate(intent.titleQuery, intent.dayHint)
+                when {
+                    matches.isEmpty() -> appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Не нашёл встречу для ответа на приглашение.",
+                        ),
+                    )
+                    matches.size > 1 -> appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Нашлось несколько встреч. Уточните название или день и повторите «прими/отклони».",
+                        ),
+                    )
+                    else -> {
+                        val event = matches.first()
+                        val answer = when (intent.answer) {
+                            AssistantRsvpAnswer.Accept -> EventRsvpAnswer.ACCEPTED
+                            AssistantRsvpAnswer.Decline -> EventRsvpAnswer.DECLINED
+                            AssistantRsvpAnswer.Tentative -> EventRsvpAnswer.TENTATIVE
+                        }
+                        appendAssistant(
+                            AssistantChatItem.RsvpConfirm(
+                                id = nextAssistantId(),
+                                event = event,
+                                answer = answer,
+                            ),
+                        )
+                    }
+                }
             }
             is AssistantIntent.NavigateDay -> {
                 openMonthAt(intent.date)
@@ -1560,6 +1686,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         newStart: LocalDateTime? = null,
         relativeMinutes: Long? = null,
         newDay: LocalDate? = null,
+        seriesScope: AssistantSeriesScope? = null,
     ) {
         val matches = findEventsForMutate(titleQuery, dayHint)
         when {
@@ -1584,6 +1711,19 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         newStart = newStart,
                         relativeMinutes = relativeMinutes,
                         newDay = newDay,
+                        seriesScope = seriesScope,
+                    ),
+                )
+            }
+            matches.first().isRecurring && seriesScope == null -> {
+                appendAssistant(
+                    AssistantChatItem.SeriesScopePick(
+                        id = nextAssistantId(),
+                        action = action,
+                        event = matches.first(),
+                        newStart = newStart,
+                        relativeMinutes = relativeMinutes,
+                        newDay = newDay,
                     ),
                 )
             }
@@ -1593,6 +1733,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         id = nextAssistantId(),
                         action = AssistantMutateAction.Cancel,
                         event = matches.first(),
+                        seriesScope = seriesScope ?: AssistantSeriesScope.ThisOnly,
                     ),
                 )
             }
@@ -1614,11 +1755,91 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                             event = event,
                             newStart = resolved.first,
                             newEnd = resolved.second,
+                            seriesScope = seriesScope ?: AssistantSeriesScope.ThisOnly,
                         ),
                     )
                 }
             }
         }
+    }
+
+    fun pickAssistantSeriesScope(
+        item: AssistantChatItem.SeriesScopePick,
+        scope: AssistantSeriesScope,
+    ) {
+        viewModelScope.launch {
+            when (item.action) {
+                AssistantMutateAction.Cancel -> {
+                    appendAssistant(
+                        AssistantChatItem.MutateConfirm(
+                            id = nextAssistantId(),
+                            action = AssistantMutateAction.Cancel,
+                            event = item.event,
+                            seriesScope = scope,
+                        ),
+                    )
+                }
+                AssistantMutateAction.Reschedule -> {
+                    val resolved = resolveRescheduleTimes(
+                        item.event, item.newStart, item.relativeMinutes, item.newDay,
+                    )
+                    if (resolved == null) {
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                "Укажите новое время для переноса.",
+                            ),
+                        )
+                    } else {
+                        appendAssistant(
+                            AssistantChatItem.MutateConfirm(
+                                id = nextAssistantId(),
+                                action = AssistantMutateAction.Reschedule,
+                                event = item.event,
+                                newStart = resolved.first,
+                                newEnd = resolved.second,
+                                seriesScope = scope,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmAssistantRsvp(item: AssistantChatItem.RsvpConfirm): Boolean {
+        val latest = _assistantMessages.value
+            .filterIsInstance<AssistantChatItem.RsvpConfirm>()
+            .firstOrNull { it.id == item.id }
+            ?: return false
+        if (latest.confirmed) return true
+        _assistantMessages.value = _assistantMessages.value.map { current ->
+            if (current is AssistantChatItem.RsvpConfirm && current.id == item.id) {
+                current.copy(confirmed = true)
+            } else {
+                current
+            }
+        }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                eventWriter.updateSelfAttendeeStatus(latest.event.eventId, latest.answer)
+            }
+            if (!ok) {
+                _assistantMessages.value = _assistantMessages.value.map { current ->
+                    if (current is AssistantChatItem.RsvpConfirm && current.id == item.id) {
+                        current.copy(confirmed = false)
+                    } else {
+                        current
+                    }
+                }
+                appendAssistant(
+                    AssistantChatItem.Text(nextAssistantId(), "Не удалось сохранить ответ RSVP."),
+                )
+            } else {
+                loadEventsForSelectedDay()
+            }
+        }
+        return true
     }
 
     private suspend fun findEventsForMutate(

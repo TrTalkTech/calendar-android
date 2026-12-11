@@ -3,6 +3,7 @@ package com.example.calendar
 import com.example.calendar.data.AssistantIntent
 import com.example.calendar.data.AssistantReports
 import com.example.calendar.data.AssistantRouter
+import com.example.calendar.data.AssistantSeriesScope
 import com.example.calendar.data.AssistantTaskFilter
 import com.example.calendar.data.CalendarEvent
 import com.example.calendar.data.EventFormDraft
@@ -326,6 +327,28 @@ class AssistantSuiteTest {
         )
         assertTrue(empty.dayFullyFree)
         assertEquals(1, empty.slots.size)
+    }
+
+    @Test
+    fun router_batch5_recurringRsvpClarifyTime() {
+        val standup = AssistantRouter.route("Стендап каждый будний в 10", now) as AssistantIntent.CreateEvent
+        assertEquals("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", standup.draft.recurrenceRule)
+
+        val tue = AssistantRouter.route("Синк по вторникам в 19", now) as AssistantIntent.CreateEvent
+        assertEquals("FREQ=WEEKLY;BYDAY=TU", tue.draft.recurrenceRule)
+
+        assertTrue(AssistantRouter.route("Прими Демо завтра", now) is AssistantIntent.RsvpEvent)
+        assertTrue(AssistantRouter.route("Отклони встречу с врачом", now) is AssistantIntent.RsvpEvent)
+
+        assertTrue(AssistantRouter.route("Создай встречу", now) is AssistantIntent.Clarify)
+        assertTrue(AssistantRouter.route("завтра отчёт", now) is AssistantIntent.Clarify)
+
+        val amb = AssistantRouter.route("Созвон завтра в 3", now)
+        assertTrue("ambiguous 3", amb is AssistantIntent.AmbiguousTime)
+
+        val cancelScope = AssistantRouter.route("Отмени Демо завтра всю серию", now)
+            as AssistantIntent.CancelEvent
+        assertEquals(AssistantSeriesScope.All, cancelScope.seriesScope)
     }
 
     @Test

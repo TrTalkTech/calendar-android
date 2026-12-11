@@ -53,10 +53,12 @@ import com.example.calendar.AppLocale
 import com.example.calendar.R
 import com.example.calendar.RussianDateFormat
 import com.example.calendar.data.AssistantReports
+import com.example.calendar.data.AssistantSeriesScope
 import com.example.calendar.data.AssistantTaskFilter
 import com.example.calendar.data.CalendarEvent
 import com.example.calendar.data.CalendarTask
 import com.example.calendar.data.EventFormDraft
+import com.example.calendar.data.EventRsvpAnswer
 import com.example.calendar.data.TimesheetReport
 import com.example.calendar.data.WeekSummaryDay
 import com.example.calendar.data.WeekSummaryEvent
@@ -107,6 +109,7 @@ sealed class AssistantChatItem {
         val newStart: LocalDateTime? = null,
         val newEnd: LocalDateTime? = null,
         val confirmed: Boolean = false,
+        val seriesScope: AssistantSeriesScope? = null,
     ) : AssistantChatItem()
     data class EventPick(
         val id: Long,
@@ -116,6 +119,21 @@ sealed class AssistantChatItem {
         val newEnd: LocalDateTime? = null,
         val relativeMinutes: Long? = null,
         val newDay: LocalDate? = null,
+        val seriesScope: AssistantSeriesScope? = null,
+    ) : AssistantChatItem()
+    data class SeriesScopePick(
+        val id: Long,
+        val action: AssistantMutateAction,
+        val event: CalendarEvent,
+        val newStart: LocalDateTime? = null,
+        val relativeMinutes: Long? = null,
+        val newDay: LocalDate? = null,
+    ) : AssistantChatItem()
+    data class RsvpConfirm(
+        val id: Long,
+        val event: CalendarEvent,
+        val answer: EventRsvpAnswer,
+        val confirmed: Boolean = false,
     ) : AssistantChatItem()
 }
 
@@ -129,6 +147,8 @@ fun AssistantScreen(
     onConfirmMutate: (AssistantChatItem.MutateConfirm) -> Unit,
     onPickEvent: (AssistantChatItem.EventPick, CalendarEvent) -> Unit,
     onPickTask: (AssistantChatItem.TaskPick, CalendarTask) -> Unit,
+    onPickSeriesScope: (AssistantChatItem.SeriesScopePick, AssistantSeriesScope) -> Unit,
+    onConfirmRsvp: (AssistantChatItem.RsvpConfirm) -> Unit,
     onOpenEvent: (CalendarEvent) -> Unit,
     onOpenDay: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
@@ -223,6 +243,14 @@ fun AssistantScreen(
                     is AssistantChatItem.EventPick -> EventPickCard(
                         item = item,
                         onPick = { event -> onPickEvent(item, event) },
+                    )
+                    is AssistantChatItem.SeriesScopePick -> SeriesScopePickCard(
+                        item = item,
+                        onPick = { scope -> onPickSeriesScope(item, scope) },
+                    )
+                    is AssistantChatItem.RsvpConfirm -> RsvpConfirmCard(
+                        item = item,
+                        onConfirm = { onConfirmRsvp(item) },
                     )
                 }
             }
@@ -330,6 +358,8 @@ private fun AssistantChatItem.idKey(): Long = when (this) {
     is AssistantChatItem.FreeBusy -> id
     is AssistantChatItem.MutateConfirm -> id
     is AssistantChatItem.EventPick -> id
+    is AssistantChatItem.SeriesScopePick -> id
+    is AssistantChatItem.RsvpConfirm -> id
 }
 
 @Composable
@@ -416,6 +446,14 @@ private fun EventConfirmCard(
         if (draft.reminderMinutesBefore.isNotEmpty()) {
             Text(
                 text = "напоминание за ${draft.reminderMinutesBefore.joinToString("/")} мин",
+                modifier = Modifier.padding(top = 2.dp),
+                color = MacColors.secondaryLabel,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (!draft.recurrenceRule.isNullOrBlank()) {
+            Text(
+                text = "повтор: ${draft.recurrenceRule}",
                 modifier = Modifier.padding(top = 2.dp),
                 color = MacColors.secondaryLabel,
                 style = MaterialTheme.typography.bodySmall,
@@ -920,6 +958,89 @@ private fun TaskResultsCard(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SeriesScopePickCard(
+    item: AssistantChatItem.SeriesScopePick,
+    onPick: (AssistantSeriesScope) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MacColors.contentBackground)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.assistant_series_scope_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = MacColors.secondaryLabel,
+        )
+        Text(
+            text = item.event.title.ifBlank { stringResource(R.string.assistant_untitled_event) },
+            modifier = Modifier.padding(top = 6.dp),
+            fontWeight = FontWeight.SemiBold,
+            color = MacColors.primaryLabel,
+        )
+        listOf(
+            AssistantSeriesScope.ThisOnly to stringResource(R.string.assistant_series_this),
+            AssistantSeriesScope.ThisAndFuture to stringResource(R.string.assistant_series_future),
+            AssistantSeriesScope.All to stringResource(R.string.assistant_series_all),
+        ).forEach { (scope, label) ->
+            TextButton(onClick = { onPick(scope) }, modifier = Modifier.fillMaxWidth()) {
+                Text(label, color = MacColors.primaryLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RsvpConfirmCard(
+    item: AssistantChatItem.RsvpConfirm,
+    onConfirm: () -> Unit,
+) {
+    val label = when (item.answer) {
+        EventRsvpAnswer.ACCEPTED -> stringResource(R.string.assistant_rsvp_accept)
+        EventRsvpAnswer.DECLINED -> stringResource(R.string.assistant_rsvp_decline)
+        EventRsvpAnswer.TENTATIVE -> stringResource(R.string.assistant_rsvp_tentative)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MacColors.contentBackground)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.assistant_rsvp_confirm_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = MacColors.secondaryLabel,
+        )
+        Text(
+            text = item.event.title.ifBlank { stringResource(R.string.assistant_untitled_event) },
+            modifier = Modifier.padding(top = 6.dp),
+            fontWeight = FontWeight.SemiBold,
+            color = MacColors.primaryLabel,
+        )
+        if (!item.confirmed) {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MacColors.todayRed),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(label)
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.assistant_rsvp_done),
+                modifier = Modifier.padding(top = 10.dp),
+                color = MacColors.todayRed,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }

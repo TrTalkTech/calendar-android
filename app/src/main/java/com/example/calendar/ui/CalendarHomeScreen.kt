@@ -301,6 +301,8 @@ fun CalendarHomeScreen(
                             onConfirmMutate = { item -> viewModel.confirmAssistantMutate(item) },
                             onPickEvent = { item, event -> viewModel.pickAssistantEvent(item, event) },
                             onPickTask = { item, task -> viewModel.pickAssistantTask(item, task) },
+                            onPickSeriesScope = { item, scope -> viewModel.pickAssistantSeriesScope(item, scope) },
+                            onConfirmRsvp = { item -> viewModel.confirmAssistantRsvp(item) },
                             onOpenEvent = { event ->
                                 val eventDay = Instant.ofEpochMilli(event.beginMillis)
                                     .atZone(ZoneId.systemDefault())

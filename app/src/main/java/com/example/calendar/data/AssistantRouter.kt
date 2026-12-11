@@ -8,6 +8,10 @@ import java.util.Locale
 
 enum class AssistantTaskFilter { All, Today, Tomorrow, Overdue }
 
+enum class AssistantSeriesScope { ThisOnly, ThisAndFuture, All }
+
+enum class AssistantRsvpAnswer { Accept, Decline, Tentative }
+
 sealed class AssistantIntent {
     data class CreateEvent(val draft: EventFormDraft, val parsed: ParsedQuickEvent) : AssistantIntent()
     data class SummarizeWeek(val weekOffset: Int = 0) : AssistantIntent()
@@ -33,15 +37,26 @@ sealed class AssistantIntent {
         val newStart: LocalDateTime?,
         val relativeMinutes: Long?,
         val newDay: LocalDate?,
+        val seriesScope: AssistantSeriesScope? = null,
     ) : AssistantIntent()
     data class CancelEvent(
         val titleQuery: String,
         val dayHint: LocalDate?,
+        val seriesScope: AssistantSeriesScope? = null,
     ) : AssistantIntent()
     data class NavigateDay(val date: LocalDate) : AssistantIntent()
     data class WhenIs(val query: String) : AssistantIntent()
     data object NextEvent : AssistantIntent()
     data class SwitchProfile(val query: String) : AssistantIntent()
+    data class RsvpEvent(
+        val answer: AssistantRsvpAnswer,
+        val titleQuery: String,
+        val dayHint: LocalDate?,
+    ) : AssistantIntent()
+    data class AmbiguousTime(
+        val draft: EventFormDraft,
+        val hour12: Int,
+    ) : AssistantIntent()
     data class Help(val message: String) : AssistantIntent()
     data class Clarify(val message: String) : AssistantIntent()
     data class Refuse(val message: String) : AssistantIntent()
@@ -147,6 +162,21 @@ object AssistantRouter {
     private val createEventVerb = RuRegex.word(
         """создай\s+встреч$w*|создать\s+встреч$w*|добавь\s+встреч$w*|добавить\s+встреч$w*""",
     )
+    private val recurringCue = RuRegex.word(
+        """каждый\s+будний|по\s+будням|ежедневн$w*|каждый\s+день|по\s+(понедельникам|вторникам|средам|четвергам|пятницам|субботам|воскресеньям)|каждую\s+неделю""",
+    )
+    private val rsvpAccept = RuRegex.word("""прими|принять|accept|подтверди\s+приглашени$w*""")
+    private val rsvpDecline = RuRegex.word("""отклони|отклонить|decline|откажись\s+от\s+встреч$w*""")
+    private val rsvpTentative = RuRegex.word("""под\s+вопрос|возможно|tentative""")
+    private val seriesThis = RuRegex.word("""только\s+эт$w*|это\s+вхождени$w*|этот\s+раз""")
+    private val seriesFuture = RuRegex.word("""эт$w*\s+и\s+следующ|с\s+этого\s+раза|дальше""")
+    private val seriesAll = RuRegex.word("""всю\s+сери$w*|все\s+повторы|все\s+вхождени$w*""")
+    private val incompleteCreate = Regex(
+        """(?iu)^\s*(?:создай|создать|добавь|добавить)\s+встреч$w*\s*$""",
+    )
+    private val bareTaskish = Regex(
+        """(?iu)^\s*(?:завтра|сегодня)\s+.+""",
+    )
 
     fun route(
         text: String,
@@ -171,6 +201,15 @@ object AssistantRouter {
                 return AssistantIntent.Clarify(
                     "Ок, встречу не создаю. Если нужно отменить уже существующую — напишите «отмени …».",
                 )
+            }
+            incompleteCreate.matches(trimmed) -> {
+                return AssistantIntent.Clarify(
+                    "Что создать? Напишите название и время, например: «Создай встречу Демо завтра в 14». Или «создай задачу …».",
+                )
+            }
+            rsvpAccept.containsMatchIn(trimmed) || rsvpDecline.containsMatchIn(trimmed) ||
+                rsvpTentative.containsMatchIn(trimmed) -> {
+                return parseRsvp(trimmed, today)
             }
             timesheet.containsMatchIn(trimmed) -> {
                 return AssistantIntent.TimesheetWeek(weekOffset = weekOffsetOf(trimmed))
@@ -260,12 +299,30 @@ object AssistantRouter {
             }
         }
 
+        if (bareTaskish.matches(trimmed) && !looksLikeEvent(lower) &&
+            !RuRegex.word("""в\s+\d""").containsMatchIn(trimmed)
+        ) {
+            return AssistantIntent.Clarify(
+                "Это задача или встреча? Напишите «создай задачу …» или укажите время встречи.",
+            )
+        }
+
         val parsed = QuickEventParser.parse(trimmed, now, contacts)
-        if (parsed != null && (parsed.recognizedDate || parsed.recognizedTime || looksLikeEvent(lower))) {
+        if (parsed != null && (parsed.recognizedDate || parsed.recognizedTime || looksLikeEvent(lower) ||
+                recurringCue.containsMatchIn(trimmed))
+        ) {
             if (parsed.ambiguousAttendeeNames.isNotEmpty()) {
                 val names = parsed.ambiguousAttendeeNames.joinToString(", ")
                 return AssistantIntent.Clarify(
                     "Несколько контактов для «$names». Уточните полное имя или email.",
+                )
+            }
+            // Invalid clock already left in title by parser; detect leftover 25:xx
+            if (Regex("""(?iu)\b([01]?\d|2[0-4]):([0-5]\d)\b""").find(trimmed) == null &&
+                Regex("""(?iu)\b(\d{1,2}):(\d{2})\b""").containsMatchIn(trimmed)
+            ) {
+                return AssistantIntent.Clarify(
+                    "Некорректное время. Укажите часы 0–23 и минуты 0–59.",
                 )
             }
             var draft = QuickEventParser.toDraft(parsed, calendarId)
@@ -283,11 +340,32 @@ object AssistantRouter {
             if (calHint != null) {
                 draft = draft.copy(notes = "cal:$calHint")
             }
+            val rrule = parseRecurrenceRule(trimmed, parsed.start.toLocalDate())
+            if (rrule != null) {
+                draft = draft.copy(recurrenceRule = rrule)
+            }
+            // Ambiguous «в 3» (1–7) without утра/вечера / minutes
+            val bareHour = Regex(
+                """(?iu)(?<!$w)в\s+([1-7])(?!\s*[:.]\d)(?!\s*(?:утра|вечера|мин))(?!$w)""",
+            ).find(trimmed)
+            val hasDayPart = RuRegex.word("""утром|вечером|утра|вечера|днём|днем|полдень""").containsMatchIn(trimmed)
+            if (bareHour != null && !hasDayPart && parsed.recognizedTime) {
+                val h = bareHour.groupValues[1].toInt()
+                return AssistantIntent.AmbiguousTime(draft, h)
+            }
+            // Incomplete: event keyword but no time and no recurrence → ask
+            if (!parsed.recognizedTime && rrule == null && createEventVerb.containsMatchIn(trimmed) &&
+                !parsed.recognizedDate
+            ) {
+                return AssistantIntent.Clarify(
+                    "Укажите время: «Создай встречу Демо завтра в 14:00».",
+                )
+            }
             return AssistantIntent.CreateEvent(draft, parsed)
         }
 
         return AssistantIntent.Help(
-            "Не понял запрос. Примеры: «Обед завтра в 12:30», «Свободен ли я завтра», «Перенеси обед на 13:30», «Открой пятницу», «Что завтра».",
+            "Не понял запрос. Примеры: «Обед завтра в 12:30», «Стендап каждый будний в 10», «Прими Демо», «Свободен ли я завтра».",
         )
     }
 
@@ -366,6 +444,7 @@ object AssistantRouter {
             newStart = newStart,
             relativeMinutes = relative?.minutes,
             newDay = newDay,
+            seriesScope = parseSeriesScope(trimmed),
         )
     }
 
@@ -380,7 +459,60 @@ object AssistantRouter {
         return AssistantIntent.CancelEvent(
             titleQuery = titleQuery,
             dayHint = if (dateHint.recognized) dateHint.date else null,
+            seriesScope = parseSeriesScope(trimmed),
         )
+    }
+
+    private fun parseSeriesScope(text: String): AssistantSeriesScope? = when {
+        seriesAll.containsMatchIn(text) -> AssistantSeriesScope.All
+        seriesFuture.containsMatchIn(text) -> AssistantSeriesScope.ThisAndFuture
+        seriesThis.containsMatchIn(text) -> AssistantSeriesScope.ThisOnly
+        else -> null
+    }
+
+    private fun parseRsvp(trimmed: String, today: LocalDate): AssistantIntent {
+        val answer = when {
+            rsvpDecline.containsMatchIn(trimmed) -> AssistantRsvpAnswer.Decline
+            rsvpTentative.containsMatchIn(trimmed) -> AssistantRsvpAnswer.Tentative
+            else -> AssistantRsvpAnswer.Accept
+        }
+        val dateHint = AssistantQueryParse.extractDate(trimmed, today)
+        var query = trimmed
+            .replace(rsvpAccept, " ")
+            .replace(rsvpDecline, " ")
+            .replace(rsvpTentative, " ")
+            .replace(RuRegex.word("""встреч$w*|приглашени$w*|событи$w*"""), " ")
+        query = AssistantQueryParse.stripDateTimeCrumbs(query)
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '«', '»', '"')
+        return AssistantIntent.RsvpEvent(
+            answer = answer,
+            titleQuery = query,
+            dayHint = if (dateHint.recognized) dateHint.date else null,
+        )
+    }
+
+    private fun parseRecurrenceRule(text: String, anchor: LocalDate): String? {
+        if (!recurringCue.containsMatchIn(text)) return null
+        return when {
+            RuRegex.word("""каждый\s+будний|по\s+будням""").containsMatchIn(text) ->
+                "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+            RuRegex.word("""каждый\s+день|ежедневн$w*""").containsMatchIn(text) ->
+                "FREQ=DAILY;INTERVAL=1"
+            RuRegex.word("""по\s+понедельникам|каждый\s+понедельник""").containsMatchIn(text) ->
+                "FREQ=WEEKLY;BYDAY=MO"
+            RuRegex.word("""по\s+вторникам|каждый\s+вторник""").containsMatchIn(text) ->
+                "FREQ=WEEKLY;BYDAY=TU"
+            RuRegex.word("""по\s+средам|каждую\s+среду""").containsMatchIn(text) ->
+                "FREQ=WEEKLY;BYDAY=WE"
+            RuRegex.word("""по\s+четвергам|каждый\s+четверг""").containsMatchIn(text) ->
+                "FREQ=WEEKLY;BYDAY=TH"
+            RuRegex.word("""по\s+пятницам|каждую\s+пятницу""").containsMatchIn(text) ->
+                "FREQ=WEEKLY;BYDAY=FR"
+            RuRegex.word("""каждую\s+неделю""").containsMatchIn(text) ->
+                com.example.calendar.RRuleBuilder.weeklyWithByDay(1, anchor)
+            else -> com.example.calendar.RRuleBuilder.weeklyWithByDay(1, anchor)
+        }
     }
 
     private fun parseNavigate(trimmed: String, today: LocalDate): AssistantIntent {
