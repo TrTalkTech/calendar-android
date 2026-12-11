@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.HourglassEmpty
@@ -61,7 +62,7 @@ import java.time.temporal.WeekFields
 enum class AppSection {
     Calendar,
     Tasks,
-    Settings,
+    Assistant,
 }
 
 private val locationUrlPattern = Regex("""(?i)\b((?:https?://|www\.)\S+)""")
@@ -187,10 +188,10 @@ fun JournalBottomBar(
             onClick = { onSelect(AppSection.Tasks) },
         )
         JournalNavItem(
-            icon = Icons.Outlined.Settings,
-            label = stringResource(R.string.nav_settings),
-            selected = section == AppSection.Settings,
-            onClick = { onSelect(AppSection.Settings) },
+            icon = Icons.Outlined.AutoAwesome,
+            label = stringResource(R.string.nav_assistant),
+            selected = section == AppSection.Assistant,
+            onClick = { onSelect(AppSection.Assistant) },
         )
     }
 }

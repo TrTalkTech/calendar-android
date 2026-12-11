@@ -403,6 +403,119 @@ object AccountSlots {
         return state.copy(activeIndex = index)
     }
 
+    fun accountKeyOf(accountType: String?, accountName: String?): String? {
+        val name = accountName?.trim().orEmpty()
+        val type = accountType?.trim().orEmpty()
+        if (name.isEmpty() && type.isEmpty()) return null
+        return "$type\u0000$name"
+    }
+
+    fun groupKey(group: CalendarAccountGroup): String =
+        "${group.calendars.firstOrNull()?.accountType.orEmpty()}\u0000${group.accountName}"
+
+    /** Ящики, уже занятые как источник встреч в других слотах. */
+    fun claimedEventMailboxKeys(
+        state: AccountSlotsState,
+        calendars: List<WritableCalendar>,
+        exceptSlot: Int? = null,
+    ): Set<String> {
+        val byId = calendars.associateBy { it.id }
+        val keys = mutableSetOf<String>()
+        state.slots.forEachIndexed { index, slot ->
+            if (exceptSlot != null && index == exceptSlot) return@forEachIndexed
+            slot.accountKey?.let { keys += it }
+            slot.eventCalendarIds.firstOrNull()?.let { id ->
+                byId[id]?.let { cal ->
+                    accountKeyOf(cal.accountType, cal.accountName)?.let { keys += it }
+                }
+            }
+        }
+        return keys
+    }
+
+    /** Ящики, уже занятые как Tasks в других слотах. */
+    fun claimedTaskMailboxKeys(
+        state: AccountSlotsState,
+        calendars: List<WritableCalendar>,
+        exceptSlot: Int? = null,
+    ): Set<String> {
+        val byId = calendars.associateBy { it.id }
+        val keys = mutableSetOf<String>()
+        state.slots.forEachIndexed { index, slot ->
+            if (exceptSlot != null && index == exceptSlot) return@forEachIndexed
+            val taskId = slot.taskCalendarId ?: return@forEachIndexed
+            byId[taskId]?.let { cal ->
+                accountKeyOf(cal.accountType, cal.accountName)?.let { keys += it }
+            }
+        }
+        return keys
+    }
+
+    fun firstFreeSlotIndex(state: AccountSlotsState): Int? =
+        state.slots.indices.firstOrNull { index ->
+            val slot = state.slot(index)
+            !slot.isConfigured && !slot.isReserved
+        }
+
+    /** Назначить ящик встреч профилю: все event-календари аккаунта, эксклюзивно. */
+    fun assignEventMailbox(
+        state: AccountSlotsState,
+        slotIndex: Int,
+        group: CalendarAccountGroup,
+    ): AccountSlotsState {
+        if (slotIndex !in 0 until ACCOUNT_SLOT_COUNT) return state
+        val events = group.calendars.eventCalendars()
+        if (events.isEmpty()) return state
+        var next = state
+        events.forEach { next = removeId(next, it.id) }
+        val current = next.slot(slotIndex)
+        val defaultId = events.firstOrNull { it.isPrimary }?.id ?: events.first().id
+        return replaceSlot(
+            next,
+            slotIndex,
+            current.copy(
+                eventCalendarIds = events.map { it.id },
+                defaultEventCalendarId = defaultId,
+                accountName = group.accountName.takeIf { it.isNotEmpty() },
+                accountType = group.calendars.firstOrNull()?.accountType,
+            ),
+        )
+    }
+
+    fun clearEventMailbox(state: AccountSlotsState, slotIndex: Int): AccountSlotsState {
+        if (slotIndex !in 0 until ACCOUNT_SLOT_COUNT) return state
+        val current = state.slot(slotIndex)
+        return replaceSlot(
+            state,
+            slotIndex,
+            current.copy(
+                eventCalendarIds = emptyList(),
+                defaultEventCalendarId = null,
+                accountName = if (current.taskCalendarId == null) null else current.accountName,
+                accountType = if (current.taskCalendarId == null) null else current.accountType,
+            ),
+        )
+    }
+
+    /** Назначить ящик задач: первый writable Tasks этого аккаунта. */
+    fun assignTaskMailbox(
+        state: AccountSlotsState,
+        slotIndex: Int,
+        group: CalendarAccountGroup,
+    ): AccountSlotsState {
+        if (slotIndex !in 0 until ACCOUNT_SLOT_COUNT) return state
+        val task = group.calendars.taskCalendars()
+            .firstOrNull { it.canModifyEvents }
+            ?: group.calendars.taskCalendars().firstOrNull()
+            ?: return state
+        return setTaskCalendar(state, slotIndex, task.id)
+    }
+
+    fun clearProfileSlot(state: AccountSlotsState, slotIndex: Int): AccountSlotsState {
+        if (slotIndex !in 0 until ACCOUNT_SLOT_COUNT) return state
+        return replaceSlot(state, slotIndex, AccountSlot())
+    }
+
     fun toggleEventCalendar(state: AccountSlotsState, slotIndex: Int, calendarId: Long): AccountSlotsState {
         if (slotIndex !in 0 until ACCOUNT_SLOT_COUNT) return state
         val current = state.slot(slotIndex)
