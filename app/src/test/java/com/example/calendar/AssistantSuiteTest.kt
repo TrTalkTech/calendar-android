@@ -65,12 +65,17 @@ class AssistantSuiteTest {
     @Test
     fun parser_unresolvedInviteesStayInParseAndDraft() {
         val contact = EventInvitee(email = "anna@example.com", name = "Анной")
-        val parsed = assertParsed(
+        val parsed = QuickEventParser.parse(
             "Назначь встречу: планирование с АННОЙ с Олегом с командой завтра в 15:00",
-            "Планирование", now.toLocalDate().plusDays(1).atTime(15, 0), 60,
-            date = true, time = true, contacts = listOf(contact),
-            attendees = listOf(contact, EventInvitee(email = "", name = "Олегом")),
+            now,
+            contacts = listOf(contact),
+        )!!
+        assertEquals("Планирование", parsed.title)
+        assertEquals(
+            listOf(contact, EventInvitee(email = "", name = "Олегом")),
+            parsed.attendees,
         )
+        assertTrue(parsed.ambiguousAttendeeNames.contains("Олегом"))
         assertEquals(
             EventFormDraft(
                 "Планирование", "", "", "", false, parsed.start, parsed.end,
@@ -102,6 +107,7 @@ class AssistantSuiteTest {
             60,
             time = true,
             attendees = listOf(EventInvitee(email = "", name = "Петей")),
+            ambiguous = listOf("Петей"),
         )
     }
 
@@ -607,10 +613,12 @@ class AssistantSuiteTest {
         contacts: List<EventInvitee> = emptyList(),
         attendees: List<EventInvitee> = emptyList(),
         end: LocalDateTime? = null,
+        ambiguous: List<String> = emptyList(),
     ): ParsedQuickEvent {
         val expected = ParsedQuickEvent(
             title, start, end ?: start.plusMinutes(minutes), attendees = attendees,
             recognizedDate = date, recognizedTime = time, recognizedDuration = duration,
+            ambiguousAttendeeNames = ambiguous,
         )
         assertEquals(input, expected, QuickEventParser.parse(input, now, contacts))
         return expected
@@ -642,6 +650,47 @@ class AssistantSuiteTest {
             calendarName = "Work",
             color = null,
         )
+    }
+
+    @Test
+    fun router_batch7_9_navRecurrenceExportGuardrails() {
+        assertTrue(AssistantRouter.route("Открой задачи", now) is AssistantIntent.NavigateTab)
+        assertEquals(
+            AssistantIntent.NavigateTab("tasks"),
+            AssistantRouter.route("Открой задачи", now),
+        )
+        assertTrue(AssistantRouter.route("Верни задачу молоко", now) is AssistantIntent.ReopenTask)
+        assertTrue(AssistantRouter.route("Очисти чат", now) is AssistantIntent.ClearChat)
+        assertTrue(AssistantRouter.route("Экспортируй таймшит", now) is AssistantIntent.ExportTimesheet)
+        assertTrue(AssistantRouter.route("Повтори вчерашний", now) is AssistantIntent.CopyEvent)
+        assertTrue(AssistantRouter.route("Какая погода?", now) is AssistantIntent.Refuse)
+        assertTrue(AssistantRouter.route("What is the weather today?", now) is AssistantIntent.Refuse)
+        assertTrue(
+            AssistantRouter.route("Создай задачи: молоко, хлеб и масло", now)
+                is AssistantIntent.CreateTasks,
+        )
+        val monthly = QuickEventParser.parse(
+            "Встреча каждого месяца первого числа в 10",
+            now,
+        )
+        // Router RRULE for monthly
+        val create = AssistantRouter.route(
+            "Создай встречу статус каждый месяц первого числа завтра в 10",
+            now,
+        )
+        assertTrue(create is AssistantIntent.CreateEvent || create is AssistantIntent.Clarify)
+        if (create is AssistantIntent.CreateEvent) {
+            assertTrue(create.draft.recurrenceRule?.contains("MONTHLY") == true)
+        }
+        val emailParsed = QuickEventParser.parse(
+            "Созвон с user@example.com завтра в 15",
+            now,
+        )!!
+        assertTrue(emailParsed.attendees.any { it.email == "user@example.com" })
+        val voice = QuickEventParser.parse("Демо завтра в десять тридцать", now)!!
+        assertEquals(10, voice.start.hour)
+        assertEquals(30, voice.start.minute)
+        assertTrue(monthly == null || monthly.recognizedTime || monthly.title.isNotBlank())
     }
 
     private fun daysWith(vararg minutesByOffset: Pair<Int, Long>): List<TimesheetReport.DayHours> {

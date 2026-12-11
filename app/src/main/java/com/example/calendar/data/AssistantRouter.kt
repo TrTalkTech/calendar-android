@@ -25,6 +25,7 @@ sealed class AssistantIntent {
     ) : AssistantIntent()
     data class ListTasks(val filter: AssistantTaskFilter = AssistantTaskFilter.All) : AssistantIntent()
     data class CreateTask(val title: String, val date: LocalDate) : AssistantIntent()
+    data class CreateTasks(val titles: List<String>, val date: LocalDate) : AssistantIntent()
     data class CompleteTask(val query: String) : AssistantIntent()
     data class CheckFree(
         val date: LocalDate,
@@ -81,6 +82,12 @@ sealed class AssistantIntent {
         val calendarNameHint: String? = null,
     ) : AssistantIntent()
     data object UndoLast : AssistantIntent()
+    data class ReopenTask(val query: String) : AssistantIntent()
+    data class NavigateTab(val tab: String) : AssistantIntent() // calendar|tasks|settings|profiles
+    data class JoinCall(val titleQuery: String) : AssistantIntent()
+    data class CopyEvent(val titleQuery: String, val dayHint: LocalDate?) : AssistantIntent()
+    data class ExportTimesheet(val weekOffset: Int = 0) : AssistantIntent()
+    data object ClearChat : AssistantIntent()
     data class Help(val message: String) : AssistantIntent()
     data class Clarify(val message: String) : AssistantIntent()
     data class Refuse(val message: String) : AssistantIntent()
@@ -211,6 +218,31 @@ object AssistantRouter {
     )
     private val undoCue = RuRegex.word("""верни\s+как\s+было|отмени\s+последн|undo|вернуть""")
     private val anaphoraHer = RuRegex.word("""перенеси\s+е[её]|отмени\s+е[её]|сдвинь\s+е[её]""")
+    private val reopenTask = RuRegex.word(
+        """верни\s+задач$w*|открой\s+снова\s+задач$w*|открой\s+закрыт$w*\s+задач$w*|reopen\s+task""",
+    )
+    private val openTasksTab = RuRegex.word(
+        """открой\s+задачи(?!$w)|вкладк$w*\s+задач$w*|перейди\s+в\s+задач$w*|покажи\s+вкладку\s+задач$w*""",
+    )
+    private val openSettings = RuRegex.word("""открой\s+настройк$w*|открой\s+профил$w*""")
+    private val joinCall = RuRegex.word("""подключись|войди\s+в\s+(?:звонок|митинг)|join\s+(?:call|meet)|открой\s+ссылк$w*""")
+    private val copyEvent = RuRegex.word(
+        """повтори\s+вчерашн$w*|скопируй\s+встреч$w*|дублируй\s+встреч$w*|повтори\s+встреч$w*""",
+    )
+    private val exportTimesheet = RuRegex.word(
+        """экспорт(?:ируй)?\s+таймшит$w*|выгрузи\s+таймшит$w*|скопируй\s+таймшит$w*""",
+    )
+    private val clearChat = RuRegex.word("""очисти\s+чат$w*|очистить\s+историю|clear\s+chat""")
+    private val offTopic = RuRegex.word(
+        """погод$w*|анекдот|рецепт|курс\s+доллар|кто\s+президент|напиши\s+код|chatgpt|llm|пригласи\s+всех|рассылк$w*\s+на\s+\d+|спам""",
+    )
+    private val englishOnly = Regex("""(?iu)^\s*[a-z][a-z0-9\s,.'!?\-]{2,}\s*$""")
+    private val voiceTenThirty = RuRegex.word("""в\s+десять\s+тридцать|в\s+десять""")
+    private val monthlyRec = RuRegex.word("""кажд$w*\s+месяц|раз\s+в\s+месяц|ежемесячн$w*|первого\s+числа""")
+    private val yearlyRec = RuRegex.word("""кажд$w*\s+год|раз\s+в\s+год|ежегодн$w*""")
+    private val biweekly = RuRegex.word("""раз\s+в\s+две\s+недел$w*|каждые\s+две\s+недел$w*""")
+    private val emailPattern = Regex("""(?iu)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}""")
+    private val workingHoursBlock = RuRegex.word("""не\s+ставь\s+до\s+\d+|не\s+раньше\s+\d+""")
 
     fun route(
         text: String,
@@ -244,6 +276,54 @@ object AssistantRouter {
             rsvpAccept.containsMatchIn(trimmed) || rsvpDecline.containsMatchIn(trimmed) ||
                 rsvpTentative.containsMatchIn(trimmed) -> {
                 return parseRsvp(trimmed, today)
+            }
+            offTopic.containsMatchIn(trimmed) -> {
+                return AssistantIntent.Refuse(
+                    "Я помогаю только с календарём и задачами — без погоды, анекдотов и кода.",
+                )
+            }
+            clearChat.containsMatchIn(trimmed) -> return AssistantIntent.ClearChat
+            exportTimesheet.containsMatchIn(trimmed) -> {
+                return AssistantIntent.ExportTimesheet(weekOffsetOf(trimmed))
+            }
+            copyEvent.containsMatchIn(trimmed) -> {
+                val day = if (RuRegex.containsWord(trimmed, "вчерашн")) today.minusDays(1)
+                else AssistantQueryParse.extractDate(trimmed, today).date
+                val q = AssistantQueryParse.extractTitleQuery(trimmed)
+                return AssistantIntent.CopyEvent(q, day)
+            }
+            joinCall.containsMatchIn(trimmed) -> {
+                val q = AssistantQueryParse.extractTitleQuery(trimmed)
+                return AssistantIntent.JoinCall(q)
+            }
+            openSettings.containsMatchIn(trimmed) -> {
+                val tab = if (RuRegex.containsWord(trimmed, "профил")) "profiles" else "settings"
+                return AssistantIntent.NavigateTab(tab)
+            }
+            openTasksTab.containsMatchIn(trimmed) && !reopenTask.containsMatchIn(trimmed) -> {
+                return AssistantIntent.NavigateTab("tasks")
+            }
+            reopenTask.containsMatchIn(trimmed) -> {
+                val q = trimmed.replace(reopenTask, " ").replace(Regex("""\s+"""), " ").trim()
+                return if (q.isBlank()) {
+                    AssistantIntent.Clarify("Какую задачу открыть снова?")
+                } else {
+                    AssistantIntent.ReopenTask(q)
+                }
+            }
+            workingHoursBlock.containsMatchIn(trimmed) -> {
+                return AssistantIntent.Clarify(
+                    "Учту пожелание про рабочие часы в следующих версиях. Пока ставьте время явно («в 10» или позже).",
+                )
+            }
+            englishOnly.matches(trimmed) && !looksLikeEvent(lower) &&
+                !search.containsMatchIn(trimmed) &&
+                !clearChat.containsMatchIn(trimmed) &&
+                !joinCall.containsMatchIn(trimmed) &&
+                !reopenTask.containsMatchIn(trimmed) -> {
+                return AssistantIntent.Refuse(
+                    "Пока понимаю в основном русский. Напишите по-русски или коротко: lunch tomorrow 12:30.",
+                )
             }
             undoCue.containsMatchIn(trimmed) -> return AssistantIntent.UndoLast
             suggestSlotsCue.containsMatchIn(trimmed) -> {
@@ -391,8 +471,19 @@ object AssistantRouter {
         ) {
             if (parsed.ambiguousAttendeeNames.isNotEmpty()) {
                 val names = parsed.ambiguousAttendeeNames.joinToString(", ")
+                val multi = parsed.ambiguousAttendeeNames.any { name ->
+                    val needle = name.lowercase(locale).take(4)
+                    contacts.count {
+                        it.name?.lowercase(locale)?.contains(needle) == true ||
+                            it.email.lowercase(locale).contains(needle)
+                    } > 1
+                }
                 return AssistantIntent.Clarify(
-                    "Несколько контактов для «$names». Уточните полное имя или email.",
+                    if (multi) {
+                        "Несколько контактов для «$names». Уточните полное имя или email."
+                    } else {
+                        "Не знаю участника «$names». Укажите email или выберите имя из контактов."
+                    },
                 )
             }
             // Invalid clock already left in title by parser; detect leftover 25:xx
@@ -571,8 +662,14 @@ object AssistantRouter {
     }
 
     private fun parseRecurrenceRule(text: String, anchor: LocalDate): String? {
-        if (!recurringCue.containsMatchIn(text)) return null
-        return when {
+        val hasRec = recurringCue.containsMatchIn(text) || monthlyRec.containsMatchIn(text) ||
+            yearlyRec.containsMatchIn(text) || biweekly.containsMatchIn(text)
+        if (!hasRec) return null
+        var rule = when {
+            yearlyRec.containsMatchIn(text) -> "FREQ=YEARLY;INTERVAL=1"
+            monthlyRec.containsMatchIn(text) -> "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1"
+            biweekly.containsMatchIn(text) ->
+                com.example.calendar.RRuleBuilder.weeklyWithByDay(2, anchor)
             RuRegex.word("""каждый\s+будний|по\s+будням""").containsMatchIn(text) ->
                 "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
             RuRegex.word("""каждый\s+день|ежедневн$w*""").containsMatchIn(text) ->
@@ -591,6 +688,16 @@ object AssistantRouter {
                 com.example.calendar.RRuleBuilder.weeklyWithByDay(1, anchor)
             else -> com.example.calendar.RRuleBuilder.weeklyWithByDay(1, anchor)
         }
+        // until March / до марта
+        Regex("""(?iu)до\s+(январ$w*|феврал$w*|март$w*|апрел$w*|ма[йя]|июн$w*|июл$w*|август$w*|сентябр$w*|октябр$w*|ноябр$w*|декабр$w*)""")
+            .find(text)?.groupValues?.getOrNull(1)?.let { monthWord ->
+                val m = monthNames.entries.firstOrNull { monthWord.startsWith(it.key) }?.value ?: return@let
+                val until = LocalDate.of(anchor.year + if (m < anchor.monthValue) 1 else 0, m, 1)
+                    .minusDays(1)
+                val untilStr = until.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                rule = "$rule;UNTIL=${untilStr}T235959Z"
+            }
+        return rule
     }
 
     private fun parseNavigate(trimmed: String, today: LocalDate): AssistantIntent {
@@ -609,8 +716,22 @@ object AssistantRouter {
         val date = if (dateHint.recognized) dateHint.date else now.toLocalDate()
         rest = AssistantQueryParse.stripDateTimeCrumbs(rest)
             .trim(' ', '«', '»', '"', ':')
-        return if (rest.isBlank()) {
-            AssistantIntent.Help("Укажите текст задачи: «создай задачу Купить молоко».")
+        if (rest.isBlank()) {
+            return AssistantIntent.Help("Укажите текст задачи: «создай задачу Купить молоко».")
+        }
+        // Multi-todo: «создай задачи: молоко, хлеб и масло» / numbered list
+        val parts = rest
+            .split(Regex("""(?iu)\s*(?:,|;|\n|\d+[.)]\s+|и\s+)+\s*"""))
+            .map { it.trim(' ', '«', '»', '"', '-', '—') }
+            .filter { it.length >= 2 }
+        return if (parts.size >= 2 && (rest.contains(',') || rest.contains(';') ||
+                Regex("""\d+[.)]""").containsMatchIn(rest) ||
+                RuRegex.word("задачи").containsMatchIn(trimmed))
+        ) {
+            AssistantIntent.CreateTasks(
+                parts.map { it.replaceFirstChar { c -> c.titlecase(locale) } },
+                date,
+            )
         } else {
             AssistantIntent.CreateTask(rest.replaceFirstChar { it.titlecase(locale) }, date)
         }

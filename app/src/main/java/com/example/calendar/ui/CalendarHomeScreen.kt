@@ -1,6 +1,8 @@
 package com.example.calendar.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -209,6 +211,33 @@ fun CalendarHomeScreen(
         viewModel.assistantNavigateDay.collect { day ->
             section = AppSection.Calendar
             viewModel.openMonthAt(day)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.assistantNavigateSection.collect { tab ->
+            when (tab) {
+                "tasks" -> section = AppSection.Tasks
+                "profiles" -> {
+                    section = AppSection.Calendar
+                    showProfilesSheet = true
+                }
+                "settings" -> {
+                    section = AppSection.Calendar
+                    showAccountDrawer = true
+                }
+                else -> section = AppSection.Calendar
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.assistantOpenUrl.collect { url ->
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
         }
     }
 

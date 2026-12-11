@@ -314,6 +314,46 @@ object QuickEventParser {
         var time: LocalTime? = null
         var endTime: LocalTime? = null
 
+        // Voice-style numerals: «в десять тридцать», «в девять»
+        Regex("""(?iu)(?:(?<!$w)в\s+)?(час|два|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать)(?:\s+(ноль\s+)?(ноль|пять|десять|пятнадцать|двадцать|тридцать|сорок|сорок\s+пять|пятьдесят))?(?!\s*час)(?!$w)""")
+            .find(working)?.let { match ->
+                val hourWord = match.groupValues[1].lowercase(locale)
+                val hour = when (hourWord) {
+                    "час" -> 1
+                    "два" -> 2
+                    "три" -> 3
+                    "четыре" -> 4
+                    "пять" -> 5
+                    "шесть" -> 6
+                    "семь" -> 7
+                    "восемь" -> 8
+                    "девять" -> 9
+                    "десять" -> 10
+                    "одиннадцать" -> 11
+                    "двенадцать" -> 12
+                    else -> return@let
+                }
+                val minuteWord = match.groupValues.getOrNull(3)?.lowercase(locale).orEmpty()
+                val minute = when {
+                    minuteWord.isBlank() -> 0
+                    minuteWord.contains("тридцать") -> 30
+                    minuteWord.contains("пятнадцать") -> 15
+                    minuteWord.contains("сорок пять") || minuteWord == "сорокпять" -> 45
+                    minuteWord.contains("сорок") -> 40
+                    minuteWord.contains("двадцать") -> 20
+                    minuteWord.contains("десять") -> 10
+                    minuteWord.contains("пятьдесят") -> 50
+                    minuteWord == "пять" -> 5
+                    minuteWord == "ноль" -> 0
+                    else -> 0
+                }
+                // Daytime default for bare hour words in event phrases
+                val h24 = if (hour in 1..7) hour + 12 else if (hour == 12) 12 else hour
+                time = LocalTime.of(h24 % 24, minute)
+                recognizedTime = true
+                working = working.replace(match.value, " ")
+            }
+
         when {
             RuRegex.containsWord(working, "полдень") || RuRegex.word("в\\s+полдень").containsMatchIn(working) -> {
                 time = LocalTime.of(12, 0)
@@ -390,11 +430,21 @@ object QuickEventParser {
 
         val attendees = mutableListOf<EventInvitee>()
         val ambiguous = mutableListOf<String>()
+        val emailPattern = Regex("""(?iu)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}""")
+        emailPattern.findAll(working).forEach { match ->
+            attendees += EventInvitee(email = match.value.lowercase(locale), name = null)
+            working = working.replace(match.value, " ")
+        }
         withPerson.findAll(working).forEach { match ->
             val name = match.groupValues[1].trim()
             if (name.equals("командой", ignoreCase = true) ||
                 name.equals("команда", ignoreCase = true)
             ) {
+                working = working.replace(match.value, " ")
+                return@forEach
+            }
+            if (emailPattern.matches(name)) {
+                attendees += EventInvitee(email = name.lowercase(locale), name = null)
                 working = working.replace(match.value, " ")
                 return@forEach
             }
@@ -405,7 +455,11 @@ object QuickEventParser {
                     attendees += EventInvitee(email = "", name = name)
                 }
                 hits.size == 1 -> attendees += hits.first()
-                else -> attendees += EventInvitee(email = "", name = name)
+                else -> {
+                    // Unknown name → keep for Clarify (ambiguousAttendees)
+                    ambiguous += name
+                    attendees += EventInvitee(email = "", name = name)
+                }
             }
             working = working.replace(match.value, " ")
         }

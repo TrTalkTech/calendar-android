@@ -88,14 +88,17 @@ object AssistantReports {
         val byTitleMap = linkedMapOf<String, Long>()
         var total = 0L
 
+        // Dedupe recurring/multi-day instances: same eventId counted once per week.
+        val seenIds = mutableSetOf<Long>()
         for (event in timed) {
-            val minutes = Duration.between(
-                Instant.ofEpochMilli(event.beginMillis),
-                Instant.ofEpochMilli(event.endMillis),
-            ).toMinutes().coerceAtLeast(0)
+            if (event.eventId >= 0 && !seenIds.add(event.eventId)) continue
+            val begin = Instant.ofEpochMilli(event.beginMillis).atZone(zone)
+            val end = Instant.ofEpochMilli(event.endMillis).atZone(zone)
+            // Midnight-crossing: attribute minutes to the start day only (policy).
+            val minutes = Duration.between(begin, end).toMinutes().coerceAtLeast(0)
             if (minutes <= 0) continue
             total += minutes
-            val day = eventDay(event, zone)
+            val day = begin.toLocalDate()
             if (day in byDayMap) {
                 byDayMap[day] = (byDayMap[day] ?: 0) + minutes
             }

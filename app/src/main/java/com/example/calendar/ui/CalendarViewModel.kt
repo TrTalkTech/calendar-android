@@ -181,6 +181,12 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val _assistantNavigateDay = MutableSharedFlow<LocalDate>(extraBufferCapacity = 1)
     val assistantNavigateDay: SharedFlow<LocalDate> = _assistantNavigateDay.asSharedFlow()
 
+    private val _assistantNavigateSection = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val assistantNavigateSection: SharedFlow<String> = _assistantNavigateSection.asSharedFlow()
+
+    private val _assistantOpenUrl = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val assistantOpenUrl: SharedFlow<String> = _assistantOpenUrl.asSharedFlow()
+
     private var eventsLoadGeneration = 0
     private var pinnedEventsForDay: List<CalendarEvent> = emptyList()
     private var pendingSavedEvents: List<CalendarEvent> = emptyList()
@@ -1792,7 +1798,8 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     appendAssistant(
                         AssistantChatItem.Text(
                             nextAssistantId(),
-                            "Календарь задач не найден. Создайте Tasks/Задачи в Outlook и дождитесь синхронизации.",
+                            "Календарь задач не найден. Создайте Tasks/Задачи в Outlook и дождитесь синхронизации — без этого писать некуда.",
+                            followUps = listOf("Открой настройки", "Открой задачи"),
                         ),
                     )
                     return
@@ -1844,6 +1851,199 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     }
                     else -> completeAssistantTask(matches.first())
                 }
+            }
+            is AssistantIntent.CreateTasks -> {
+                val calendarId = AccountSlots.preferredWriteTaskCalendarId(
+                    _accountSlots.value,
+                    _deviceCalendars.value,
+                )
+                if (calendarId == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Календарь задач не найден. Создайте Tasks/Задачи в Outlook и дождитесь синхронизации — без этого писать некуда.",
+                        ),
+                    )
+                    return
+                }
+                var okCount = 0
+                for (title in intent.titles) {
+                    val eventId = withContext(Dispatchers.IO) {
+                        taskRepository.insertTask(
+                            calendarId = calendarId,
+                            title = title,
+                            date = intent.date,
+                            notes = "",
+                            reminderMinutesBefore = emptyList(),
+                        )
+                    }
+                    if (eventId != null) okCount++
+                }
+                reloadTasks(showLoading = false)
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Добавил задач: $okCount из ${intent.titles.size} на ${intent.date}.",
+                        followUps = listOf("Открой задачи", "Задачи на сегодня"),
+                    ),
+                )
+            }
+            is AssistantIntent.ReopenTask -> {
+                reloadTasks(showLoading = false)
+                val matches = _tasks.value.filter {
+                    it.done && it.title.contains(intent.query, ignoreCase = true)
+                }
+                when {
+                    matches.isEmpty() -> appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Не нашёл закрытую задачу «${intent.query}».",
+                        ),
+                    )
+                    matches.size > 1 -> appendAssistant(
+                        AssistantChatItem.TaskPick(nextAssistantId(), matches),
+                    )
+                    else -> {
+                        val task = matches.first()
+                        val ok = withContext(Dispatchers.IO) {
+                            taskRepository.setTaskDone(task.eventId, false)
+                        }
+                        if (ok) reloadTasks(showLoading = false)
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                if (ok) "Открыл снова «${task.title}»." else "Не удалось открыть задачу.",
+                            ),
+                        )
+                    }
+                }
+            }
+            is AssistantIntent.NavigateTab -> {
+                _assistantNavigateSection.tryEmit(intent.tab)
+                val label = when (intent.tab) {
+                    "tasks" -> "задачи"
+                    "settings" -> "настройки"
+                    "profiles" -> "профили"
+                    else -> intent.tab
+                }
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Открываю $label.",
+                        followUps = listOf("Задачи на сегодня", "Сводка недели"),
+                    ),
+                )
+            }
+            is AssistantIntent.JoinCall -> {
+                val event = if (intent.titleQuery.isBlank()) {
+                    lastAssistantEventRef ?: findNextUpcoming()
+                } else {
+                    findUpcomingByTitle(intent.titleQuery)
+                }
+                if (event == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Не нашёл встречу со ссылкой."),
+                    )
+                } else {
+                    val url = EventConferenceLinks.joinUrl(event.location, event.notes).orEmpty()
+                    if (url.isBlank()) {
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                "У «${event.title}» нет ссылки на звонок.",
+                            ),
+                        )
+                    } else {
+                        _assistantOpenUrl.tryEmit(url)
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                "Открываю ссылку для «${event.title}».",
+                            ),
+                        )
+                    }
+                }
+            }
+            is AssistantIntent.CopyEvent -> {
+                val day = intent.dayHint ?: LocalDate.now(dayZone).minusDays(1)
+                val events = loadDayEvents(day)
+                val match = if (intent.titleQuery.isBlank()) {
+                    events.maxByOrNull { it.endMillis - it.beginMillis }
+                } else {
+                    events.firstOrNull {
+                        it.title.contains(intent.titleQuery, ignoreCase = true)
+                    }
+                }
+                if (match == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Не нашёл событие для копирования на ${formatAssistantDay(day)}.",
+                        ),
+                    )
+                } else {
+                    val start = Instant.ofEpochMilli(match.beginMillis).atZone(dayZone).toLocalDateTime()
+                    val end = Instant.ofEpochMilli(match.endMillis).atZone(dayZone).toLocalDateTime()
+                    val today = LocalDate.now(dayZone)
+                    val duration = java.time.Duration.between(start, end)
+                    val draft = EventFormDraft(
+                        title = match.title,
+                        location = match.location,
+                        notes = match.notes,
+                        url = "",
+                        allDay = match.allDay,
+                        start = if (match.allDay) today.atStartOfDay() else today.atTime(start.toLocalTime()),
+                        end = if (match.allDay) {
+                            today.plusDays(1).atStartOfDay()
+                        } else {
+                            today.atTime(start.toLocalTime()).plus(duration)
+                        },
+                        calendarId = match.calendarId
+                            ?: _accountSlots.value.active().defaultEventCalendarId,
+                        attendees = match.attendees,
+                    )
+                    appendAssistant(
+                        AssistantChatItem.EventConfirm(
+                            nextAssistantId(),
+                            draft,
+                            conflictTitles = emptyList(),
+                        ),
+                    )
+                }
+            }
+            is AssistantIntent.ExportTimesheet -> {
+                val weekStart = currentWeekStart().plusWeeks(intent.weekOffset.toLong())
+                val events = loadWeekEvents(weekStart)
+                val report = AssistantReports.timesheet(events, weekStart, dayZone)
+                val csv = buildString {
+                    appendLine("title,minutes")
+                    for (row in report.byTitle) {
+                        appendLine("${row.title.replace(',', ' ')},${row.minutes}")
+                    }
+                    appendLine()
+                    appendLine("date,minutes")
+                    for (day in report.byDay) {
+                        appendLine("${day.date},${day.minutes}")
+                    }
+                }
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Таймшит (CSV, скопируйте):\n$csv",
+                        followUps = listOf("Таймшит за прошлую неделю", "Сводка недели"),
+                    ),
+                )
+                appendAssistant(AssistantChatItem.Timesheet(nextAssistantId(), report))
+            }
+            AssistantIntent.ClearChat -> {
+                _assistantMessages.value = emptyList()
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Чат очищен.",
+                        followUps = listOf("Сводка недели", "Задачи на сегодня", "Что дальше?"),
+                    ),
+                )
             }
         }
     }

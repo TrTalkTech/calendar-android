@@ -77,7 +77,11 @@ enum class AssistantMutateAction { Reschedule, Cancel }
 
 sealed class AssistantChatItem {
     data class User(val id: Long, val text: String) : AssistantChatItem()
-    data class Text(val id: Long, val text: String) : AssistantChatItem()
+    data class Text(
+        val id: Long,
+        val text: String,
+        val followUps: List<String> = emptyList(),
+    ) : AssistantChatItem()
     data class EventConfirm(
         val id: Long,
         val draft: EventFormDraft,
@@ -204,7 +208,31 @@ fun AssistantScreen(
             items(messages, key = { it.idKey() }) { item ->
                 when (item) {
                     is AssistantChatItem.User -> Bubble(user = true, text = item.text)
-                    is AssistantChatItem.Text -> Bubble(user = false, text = item.text)
+                    is AssistantChatItem.Text -> {
+                        Bubble(user = false, text = item.text)
+                        if (item.followUps.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                item.followUps.forEach { chip ->
+                                    Text(
+                                        text = chip,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(MacColors.contentBackground)
+                                            .clickable(enabled = !busy) { onSend(chip) }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MacColors.primaryLabel,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     is AssistantChatItem.EventConfirm -> EventConfirmCard(
                         draft = item.draft,
                         confirmed = item.confirmed,
