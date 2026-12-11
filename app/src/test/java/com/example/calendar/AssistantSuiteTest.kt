@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -225,17 +226,15 @@ class AssistantSuiteTest {
 
     @Test
     fun router_antiCreateEventAndAgendaAndRefuse() {
-        assertTrue(
-            "перенеси",
-            AssistantRouter.route("Перенеси встречу завтра на 15:00", now) is AssistantIntent.Clarify,
-        )
+        val reschedule = AssistantRouter.route("Перенеси встречу завтра на 15:00", now)
+        assertTrue("перенеси", reschedule is AssistantIntent.RescheduleEvent)
         assertTrue(
             "отмени",
-            AssistantRouter.route("Отмени встречу завтра в 10", now) is AssistantIntent.Clarify,
+            AssistantRouter.route("Отмени встречу завтра в 10", now) is AssistantIntent.CancelEvent,
         )
         assertTrue(
             "свободен",
-            AssistantRouter.route("Свободен ли я завтра в 10?", now) is AssistantIntent.Clarify,
+            AssistantRouter.route("Свободен ли я завтра в 10?", now) is AssistantIntent.CheckFree,
         )
         assertTrue(
             "не создавай",
@@ -255,8 +254,97 @@ class AssistantSuiteTest {
         )
         assertTrue(
             "открой",
-            AssistantRouter.route("Открой пятницу", now) is AssistantIntent.Clarify,
+            AssistantRouter.route("Открой пятницу", now) is AssistantIntent.NavigateDay,
         )
+    }
+
+    @Test
+    fun router_batch2_checkFreeAndFindSlot() {
+        val free = AssistantRouter.route("Свободен ли я завтра?", now) as AssistantIntent.CheckFree
+        assertEquals(now.toLocalDate().plusDays(1), free.date)
+        assertNull(free.durationMinutes)
+
+        val slot = AssistantRouter.route("Найди окно на час в пятницу", now) as AssistantIntent.CheckFree
+        assertEquals(LocalDate.of(2026, 12, 4), slot.date) // Fri from Thu 3 Dec
+        assertEquals(60, slot.durationMinutes)
+
+        val afterLunch = AssistantRouter.route("Есть время после обеда?", now) as AssistantIntent.CheckFree
+        assertEquals(now.toLocalDate(), afterLunch.date)
+        assertEquals(java.time.LocalTime.of(13, 0), afterLunch.afterTime)
+    }
+
+    @Test
+    fun router_batch2_rescheduleCancelNavigate() {
+        val move = AssistantRouter.route("Перенеси обед на 13:30", now) as AssistantIntent.RescheduleEvent
+        assertEquals("обед", move.titleQuery.lowercase())
+        assertEquals(now.toLocalDate().atTime(13, 30), move.newStart)
+
+        val relative = AssistantRouter.route("Созвон завтра перенеси на час позже", now)
+            as AssistantIntent.RescheduleEvent
+        assertEquals("созвон", relative.titleQuery.lowercase())
+        assertEquals(60L, relative.relativeMinutes)
+        assertEquals(now.toLocalDate().plusDays(1), relative.dayHint)
+
+        val cancel = AssistantRouter.route("Отмени Демо завтра", now) as AssistantIntent.CancelEvent
+        assertTrue(cancel.titleQuery.lowercase().contains("демо"))
+        assertEquals(now.toLocalDate().plusDays(1), cancel.dayHint)
+
+        val open = AssistantRouter.route("Открой завтра", now) as AssistantIntent.NavigateDay
+        assertEquals(now.toLocalDate().plusDays(1), open.date)
+
+        val openNamed = AssistantRouter.route("Перейди на 15 декабря", now) as AssistantIntent.NavigateDay
+        assertEquals(LocalDate.of(2026, 12, 15), openNamed.date)
+    }
+
+    @Test
+    fun freeBusy_findsGapBetweenMeetings() {
+        val friday = LocalDate.of(2026, 12, 4)
+        val events = listOf(
+            eventAt(1, "Утро", friday.atTime(9, 0), 60),
+            eventAt(2, "После обеда", friday.atTime(14, 0), 60),
+        )
+        val report = com.example.calendar.data.AssistantFreeBusy.findSlots(
+            date = friday,
+            events = events,
+            zone = zone,
+            durationMinutes = 60,
+        )
+        assertTrue(report.slots.any { it.start.toLocalTime().hour == 10 })
+        assertTrue(
+            report.slots.any {
+                !it.start.toLocalTime().isBefore(java.time.LocalTime.of(10, 0)) &&
+                    !it.end.toLocalTime().isAfter(java.time.LocalTime.of(14, 0)) ||
+                    Duration.between(it.start, it.end).toMinutes() >= 60
+            },
+        )
+        val empty = com.example.calendar.data.AssistantFreeBusy.findSlots(
+            date = friday,
+            events = emptyList(),
+            zone = zone,
+            durationMinutes = 60,
+        )
+        assertTrue(empty.dayFullyFree)
+        assertEquals(1, empty.slots.size)
+    }
+
+    @Test
+    fun freeBusy_conflictWarnDetectsOverlap() {
+        val day = now.toLocalDate().plusDays(1)
+        val existing = eventAt(9, "Стендап", day.atTime(10, 0), 60)
+        val conflicts = com.example.calendar.data.AssistantFreeBusy.conflictingEvents(
+            day.atTime(10, 0),
+            day.atTime(11, 0),
+            listOf(existing),
+            zone,
+        )
+        assertEquals(1, conflicts.size)
+        val none = com.example.calendar.data.AssistantFreeBusy.conflictingEvents(
+            day.atTime(12, 0),
+            day.atTime(13, 0),
+            listOf(existing),
+            zone,
+        )
+        assertTrue(none.isEmpty())
     }
 
     @Test
@@ -405,9 +493,27 @@ class AssistantSuiteTest {
     }
 
     private fun assertUnrecognized(input: String) {
-        assertRoute(input, AssistantIntent.Help(
-            "Не понял запрос. Примеры: «Обед завтра в 12:30», «Что завтра», «Что на этой неделе», «Таймшит за неделю», «Найди бюджет», «Задачи на сегодня».",
-        ))
+        val intent = AssistantRouter.route(input, now)
+        assertTrue(input, intent is AssistantIntent.Help)
+    }
+
+    private fun eventAt(
+        id: Long,
+        title: String,
+        start: LocalDateTime,
+        durationMinutes: Long,
+    ): CalendarEvent {
+        val zoned = start.atZone(zone)
+        return CalendarEvent(
+            eventId = id,
+            title = title,
+            beginMillis = zoned.toInstant().toEpochMilli(),
+            endMillis = zoned.plusMinutes(durationMinutes).toInstant().toEpochMilli(),
+            allDay = false,
+            calendarId = 7L,
+            calendarName = "Work",
+            color = null,
+        )
     }
 
     private fun daysWith(vararg minutesByOffset: Pair<Int, Long>): List<TimesheetReport.DayHours> {

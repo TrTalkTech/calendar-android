@@ -66,8 +66,11 @@ import com.example.calendar.ui.theme.MacColors
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+enum class AssistantMutateAction { Reschedule, Cancel }
 
 sealed class AssistantChatItem {
     data class User(val id: Long, val text: String) : AssistantChatItem()
@@ -76,11 +79,34 @@ sealed class AssistantChatItem {
         val id: Long,
         val draft: EventFormDraft,
         val confirmed: Boolean = false,
+        val conflictTitles: List<String> = emptyList(),
     ) : AssistantChatItem()
     data class WeekSummary(val id: Long, val report: WeekSummaryReport) : AssistantChatItem()
     data class Timesheet(val id: Long, val report: TimesheetReport) : AssistantChatItem()
     data class SearchResults(val id: Long, val query: String, val events: List<CalendarEvent>) : AssistantChatItem()
     data class TaskResults(val id: Long, val tasks: List<CalendarTask>, val today: LocalDate) : AssistantChatItem()
+    data class FreeBusy(
+        val id: Long,
+        val report: com.example.calendar.data.FreeBusyReport,
+        val summary: String,
+    ) : AssistantChatItem()
+    data class MutateConfirm(
+        val id: Long,
+        val action: AssistantMutateAction,
+        val event: CalendarEvent,
+        val newStart: LocalDateTime? = null,
+        val newEnd: LocalDateTime? = null,
+        val confirmed: Boolean = false,
+    ) : AssistantChatItem()
+    data class EventPick(
+        val id: Long,
+        val action: AssistantMutateAction,
+        val candidates: List<CalendarEvent>,
+        val newStart: LocalDateTime? = null,
+        val newEnd: LocalDateTime? = null,
+        val relativeMinutes: Long? = null,
+        val newDay: LocalDate? = null,
+    ) : AssistantChatItem()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,6 +116,8 @@ fun AssistantScreen(
     busy: Boolean,
     onSend: (String) -> Unit,
     onConfirmEvent: (AssistantChatItem.EventConfirm) -> Unit,
+    onConfirmMutate: (AssistantChatItem.MutateConfirm) -> Unit,
+    onPickEvent: (AssistantChatItem.EventPick, CalendarEvent) -> Unit,
     onOpenEvent: (CalendarEvent) -> Unit,
     onOpenDay: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
@@ -149,6 +177,7 @@ fun AssistantScreen(
                     is AssistantChatItem.EventConfirm -> EventConfirmCard(
                         draft = item.draft,
                         confirmed = item.confirmed,
+                        conflictTitles = item.conflictTitles,
                         onConfirm = { onConfirmEvent(item) },
                     )
                     is AssistantChatItem.WeekSummary -> WeekSummaryCard(
@@ -165,6 +194,19 @@ fun AssistantScreen(
                     is AssistantChatItem.TaskResults -> TaskResultsCard(
                         tasks = item.tasks,
                         today = item.today,
+                    )
+                    is AssistantChatItem.FreeBusy -> FreeBusyCard(
+                        summary = item.summary,
+                        report = item.report,
+                        onOpenDay = onOpenDay,
+                    )
+                    is AssistantChatItem.MutateConfirm -> MutateConfirmCard(
+                        item = item,
+                        onConfirm = { onConfirmMutate(item) },
+                    )
+                    is AssistantChatItem.EventPick -> EventPickCard(
+                        item = item,
+                        onPick = { event -> onPickEvent(item, event) },
                     )
                 }
             }
@@ -268,6 +310,9 @@ private fun AssistantChatItem.idKey(): Long = when (this) {
     is AssistantChatItem.Timesheet -> id
     is AssistantChatItem.SearchResults -> id
     is AssistantChatItem.TaskResults -> id
+    is AssistantChatItem.FreeBusy -> id
+    is AssistantChatItem.MutateConfirm -> id
+    is AssistantChatItem.EventPick -> id
 }
 
 @Composable
@@ -292,6 +337,7 @@ private fun Bubble(user: Boolean, text: String) {
 private fun EventConfirmCard(
     draft: EventFormDraft,
     confirmed: Boolean,
+    conflictTitles: List<String>,
     onConfirm: () -> Unit,
 ) {
     val zoneFmt = DateTimeFormatter.ofPattern("d MMMM, HH:mm", AppLocale.display)
@@ -332,6 +378,17 @@ private fun EventConfirmCard(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        if (conflictTitles.isNotEmpty()) {
+            Text(
+                text = stringResource(
+                    R.string.assistant_conflict_warn,
+                    conflictTitles.joinToString(", "),
+                ),
+                modifier = Modifier.padding(top = 8.dp),
+                color = MacColors.todayRed,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         if (!confirmed) {
             Button(
                 onClick = onConfirm,
@@ -341,7 +398,13 @@ private fun EventConfirmCard(
                 colors = ButtonDefaults.buttonColors(containerColor = MacColors.todayRed),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text(stringResource(R.string.assistant_add_event))
+                Text(
+                    if (conflictTitles.isNotEmpty()) {
+                        stringResource(R.string.assistant_add_anyway)
+                    } else {
+                        stringResource(R.string.assistant_add_event)
+                    },
+                )
             }
         } else {
             Text(
@@ -350,6 +413,151 @@ private fun EventConfirmCard(
                 color = MacColors.todayRed,
                 fontWeight = FontWeight.SemiBold,
             )
+        }
+    }
+}
+
+@Composable
+private fun FreeBusyCard(
+    summary: String,
+    report: com.example.calendar.data.FreeBusyReport,
+    onOpenDay: (LocalDate) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MacColors.contentBackground)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = summary,
+            color = MacColors.primaryLabel,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 21.sp),
+        )
+        TextButton(
+            onClick = { onOpenDay(report.date) },
+            modifier = Modifier.padding(top = 4.dp),
+        ) {
+            Text(stringResource(R.string.assistant_open_day))
+        }
+    }
+}
+
+@Composable
+private fun MutateConfirmCard(
+    item: AssistantChatItem.MutateConfirm,
+    onConfirm: () -> Unit,
+) {
+    val zone = ZoneId.systemDefault()
+    val zoneFmt = DateTimeFormatter.ofPattern("d MMMM, HH:mm", AppLocale.display)
+    val before = Instant.ofEpochMilli(item.event.beginMillis).atZone(zone).toLocalDateTime()
+    val after = item.newStart
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MacColors.contentBackground)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = if (item.action == AssistantMutateAction.Cancel) {
+                stringResource(R.string.assistant_cancel_confirm_title)
+            } else {
+                stringResource(R.string.assistant_reschedule_confirm_title)
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MacColors.secondaryLabel,
+        )
+        Text(
+            text = item.event.title.ifBlank { stringResource(R.string.assistant_untitled_event) },
+            modifier = Modifier.padding(top = 6.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MacColors.primaryLabel,
+        )
+        Text(
+            text = before.format(zoneFmt),
+            modifier = Modifier.padding(top = 4.dp),
+            color = MacColors.secondaryLabel,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (item.action == AssistantMutateAction.Reschedule && after != null) {
+            Text(
+                text = "→ ${after.format(zoneFmt)}",
+                modifier = Modifier.padding(top = 2.dp),
+                color = MacColors.primaryLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        if (!item.confirmed) {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MacColors.todayRed),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(
+                    if (item.action == AssistantMutateAction.Cancel) {
+                        stringResource(R.string.assistant_cancel_confirm_button)
+                    } else {
+                        stringResource(R.string.assistant_reschedule_confirm_button)
+                    },
+                )
+            }
+        } else {
+            Text(
+                text = if (item.action == AssistantMutateAction.Cancel) {
+                    stringResource(R.string.assistant_cancel_done)
+                } else {
+                    stringResource(R.string.assistant_reschedule_done)
+                },
+                modifier = Modifier.padding(top = 10.dp),
+                color = MacColors.todayRed,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EventPickCard(
+    item: AssistantChatItem.EventPick,
+    onPick: (CalendarEvent) -> Unit,
+) {
+    val zone = ZoneId.systemDefault()
+    val zoneFmt = DateTimeFormatter.ofPattern("d MMM, HH:mm", AppLocale.display)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MacColors.contentBackground)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.assistant_pick_event),
+            style = MaterialTheme.typography.labelMedium,
+            color = MacColors.secondaryLabel,
+        )
+        item.candidates.forEach { event ->
+            val whenText = Instant.ofEpochMilli(event.beginMillis)
+                .atZone(zone)
+                .toLocalDateTime()
+                .format(zoneFmt)
+            TextButton(
+                onClick = { onPick(event) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "${event.title.ifBlank { "Без названия" }} · $whenText",
+                    color = MacColors.primaryLabel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

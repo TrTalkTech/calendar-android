@@ -205,6 +205,13 @@ fun CalendarHomeScreen(
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.assistantNavigateDay.collect { day ->
+            section = AppSection.Calendar
+            viewModel.openMonthAt(day)
+        }
+    }
+
     LaunchedEffect(showProfilesSheet, hasCalendarPermission) {
         if (showProfilesSheet && hasCalendarPermission) {
             viewModel.refreshDeviceCalendars()
@@ -291,6 +298,8 @@ fun CalendarHomeScreen(
                             busy = assistantBusy,
                             onSend = viewModel::submitAssistant,
                             onConfirmEvent = { item -> viewModel.confirmAssistantEvent(item) },
+                            onConfirmMutate = { item -> viewModel.confirmAssistantMutate(item) },
+                            onPickEvent = { item, event -> viewModel.pickAssistantEvent(item, event) },
                             onOpenEvent = { event ->
                                 val eventDay = Instant.ofEpochMilli(event.beginMillis)
                                     .atZone(ZoneId.systemDefault())

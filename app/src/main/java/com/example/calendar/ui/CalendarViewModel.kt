@@ -18,9 +18,11 @@ import com.example.calendar.data.AccountSlots
 import com.example.calendar.data.AccountSlotsPreferences
 import com.example.calendar.data.AccountSlotsState
 import com.example.calendar.data.AppTaskMarker
+import com.example.calendar.data.AssistantFreeBusy
 import com.example.calendar.data.AssistantIntent
 import com.example.calendar.data.AssistantReports
 import com.example.calendar.data.AssistantRouter
+import com.example.calendar.data.EventCancelled
 import com.example.calendar.data.CalendarBootstrapPreferences
 import com.example.calendar.data.CalendarDayEventsQuery
 import com.example.calendar.data.CalendarEvent
@@ -46,8 +48,11 @@ import com.example.calendar.widget.CalendarWidgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -56,6 +61,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -161,6 +168,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     private var assistantMessageSeq = 0L
     private val confirmingAssistantEventIds = mutableSetOf<Long>()
+    private val confirmingAssistantMutateIds = mutableSetOf<Long>()
+
+    private val _assistantNavigateDay = MutableSharedFlow<LocalDate>(extraBufferCapacity = 1)
+    val assistantNavigateDay: SharedFlow<LocalDate> = _assistantNavigateDay.asSharedFlow()
 
     private var eventsLoadGeneration = 0
     private var pinnedEventsForDay: List<CalendarEvent> = emptyList()
@@ -868,6 +879,134 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun confirmAssistantMutate(item: AssistantChatItem.MutateConfirm): Boolean {
+        val latest = _assistantMessages.value
+            .filterIsInstance<AssistantChatItem.MutateConfirm>()
+            .firstOrNull { it.id == item.id }
+            ?: return false
+        if (latest.confirmed || item.id in confirmingAssistantMutateIds) return true
+        confirmingAssistantMutateIds += item.id
+        _assistantMessages.value = _assistantMessages.value.map { current ->
+            if (current is AssistantChatItem.MutateConfirm && current.id == item.id) {
+                current.copy(confirmed = true)
+            } else {
+                current
+            }
+        }
+        viewModelScope.launch {
+            try {
+                val ok = when (latest.action) {
+                    AssistantMutateAction.Cancel -> withContext(Dispatchers.IO) {
+                        eventWriter.deleteEntireEvent(latest.event.eventId)
+                    }
+                    AssistantMutateAction.Reschedule -> {
+                        val newStart = latest.newStart
+                        val newEnd = latest.newEnd
+                        if (newStart == null || newEnd == null) {
+                            false
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                val calendarId = latest.event.calendarId
+                                    ?: _accountSlots.value.active().defaultEventCalendarId
+                                    ?: return@withContext false
+                                eventWriter.updateEvent(
+                                    eventId = latest.event.eventId,
+                                    calendarId = calendarId,
+                                    title = latest.event.title,
+                                    location = latest.event.location.ifBlank { null },
+                                    description = latest.event.notes.ifBlank { null },
+                                    url = null,
+                                    allDay = latest.event.allDay,
+                                    start = newStart,
+                                    end = newEnd,
+                                    zone = dayZone,
+                                    attendees = latest.event.attendees,
+                                ) >= 0
+                            }
+                        }
+                    }
+                }
+                if (ok) {
+                    val day = when (latest.action) {
+                        AssistantMutateAction.Reschedule ->
+                            latest.newStart?.toLocalDate()
+                                ?: Instant.ofEpochMilli(latest.event.beginMillis)
+                                    .atZone(dayZone).toLocalDate()
+                        AssistantMutateAction.Cancel ->
+                            Instant.ofEpochMilli(latest.event.beginMillis)
+                                .atZone(dayZone).toLocalDate()
+                    }
+                    selectDate(day)
+                    loadEventsForSelectedDay()
+                    CalendarWidgets.refreshAll(getApplication())
+                } else {
+                    _assistantMessages.value = _assistantMessages.value.map { current ->
+                        if (current is AssistantChatItem.MutateConfirm && current.id == item.id) {
+                            current.copy(confirmed = false)
+                        } else {
+                            current
+                        }
+                    }
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            if (latest.action == AssistantMutateAction.Cancel) {
+                                "Не удалось удалить встречу."
+                            } else {
+                                "Не удалось перенести встречу."
+                            },
+                        ),
+                    )
+                }
+            } finally {
+                confirmingAssistantMutateIds -= item.id
+            }
+        }
+        return true
+    }
+
+    fun pickAssistantEvent(item: AssistantChatItem.EventPick, event: CalendarEvent) {
+        viewModelScope.launch {
+            when (item.action) {
+                AssistantMutateAction.Cancel -> {
+                    appendAssistant(
+                        AssistantChatItem.MutateConfirm(
+                            id = nextAssistantId(),
+                            action = AssistantMutateAction.Cancel,
+                            event = event,
+                        ),
+                    )
+                }
+                AssistantMutateAction.Reschedule -> {
+                    val resolved = resolveRescheduleTimes(
+                        event = event,
+                        newStart = item.newStart,
+                        relativeMinutes = item.relativeMinutes,
+                        newDay = item.newDay,
+                    )
+                    if (resolved == null) {
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                "Не удалось вычислить новое время.",
+                            ),
+                        )
+                    } else {
+                        appendAssistant(
+                            AssistantChatItem.MutateConfirm(
+                                id = nextAssistantId(),
+                                action = AssistantMutateAction.Reschedule,
+                                event = event,
+                                newStart = resolved.first,
+                                newEnd = resolved.second,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun confirmAssistantEvent(item: AssistantChatItem.EventConfirm): Boolean {
         val latest = _assistantMessages.value
             .filterIsInstance<AssistantChatItem.EventConfirm>()
@@ -948,8 +1087,82 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 appendAssistant(AssistantChatItem.Text(nextAssistantId(), message))
             }
             is AssistantIntent.CreateEvent -> {
+                val dayEvents = loadDayEvents(intent.draft.start.toLocalDate())
+                val conflicts = AssistantFreeBusy.conflictingEvents(
+                    intent.draft.start,
+                    intent.draft.end,
+                    dayEvents,
+                    dayZone,
+                )
                 appendAssistant(
-                    AssistantChatItem.EventConfirm(nextAssistantId(), intent.draft),
+                    AssistantChatItem.EventConfirm(
+                        id = nextAssistantId(),
+                        draft = intent.draft,
+                        conflictTitles = conflicts.map { it.title.ifBlank { "Без названия" } },
+                    ),
+                )
+            }
+            is AssistantIntent.CheckFree -> {
+                val events = loadDayEvents(intent.date)
+                val duration = intent.durationMinutes ?: 60
+                val report = AssistantFreeBusy.findSlots(
+                    date = intent.date,
+                    events = events,
+                    zone = dayZone,
+                    durationMinutes = duration,
+                    afterTime = intent.afterTime,
+                )
+                val summary = when {
+                    intent.durationMinutes == null && report.busy.isEmpty() ->
+                        "Свободен весь день ${formatAssistantDay(intent.date)}."
+                    intent.durationMinutes == null -> {
+                        val busyText = report.busy.joinToString("; ") { event ->
+                            val start = Instant.ofEpochMilli(event.beginMillis)
+                                .atZone(dayZone).toLocalTime()
+                            val end = Instant.ofEpochMilli(event.endMillis)
+                                .atZone(dayZone).toLocalTime()
+                            "${event.title.ifBlank { "Встреча" }} ${start}–${end}"
+                        }
+                        "Занятость на ${formatAssistantDay(intent.date)}: $busyText"
+                    }
+                    report.slots.isEmpty() ->
+                        "Нет окна на ${intent.durationMinutes} мин ${formatAssistantDay(intent.date)}."
+                    else -> {
+                        val slots = report.slots.take(5).joinToString(", ") {
+                            AssistantFreeBusy.formatSlot(it)
+                        }
+                        "Свободные окна (${intent.durationMinutes} мин) ${formatAssistantDay(intent.date)}: $slots"
+                    }
+                }
+                appendAssistant(
+                    AssistantChatItem.FreeBusy(nextAssistantId(), report, summary),
+                )
+            }
+            is AssistantIntent.RescheduleEvent -> {
+                handleMutateLookup(
+                    action = AssistantMutateAction.Reschedule,
+                    titleQuery = intent.titleQuery,
+                    dayHint = intent.dayHint,
+                    newStart = intent.newStart,
+                    relativeMinutes = intent.relativeMinutes,
+                    newDay = intent.newDay,
+                )
+            }
+            is AssistantIntent.CancelEvent -> {
+                handleMutateLookup(
+                    action = AssistantMutateAction.Cancel,
+                    titleQuery = intent.titleQuery,
+                    dayHint = intent.dayHint,
+                )
+            }
+            is AssistantIntent.NavigateDay -> {
+                openMonthAt(intent.date)
+                _assistantNavigateDay.tryEmit(intent.date)
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Открываю ${formatAssistantDay(intent.date)}.",
+                    ),
                 )
             }
             is AssistantIntent.SummarizeDay -> {
@@ -1086,6 +1299,131 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    private suspend fun handleMutateLookup(
+        action: AssistantMutateAction,
+        titleQuery: String,
+        dayHint: LocalDate?,
+        newStart: LocalDateTime? = null,
+        relativeMinutes: Long? = null,
+        newDay: LocalDate? = null,
+    ) {
+        val matches = findEventsForMutate(titleQuery, dayHint)
+        when {
+            matches.isEmpty() -> {
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        if (titleQuery.isBlank()) {
+                            "Не нашёл встречу на этот день."
+                        } else {
+                            "Не нашёл встречу «$titleQuery»."
+                        },
+                    ),
+                )
+            }
+            matches.size > 1 -> {
+                appendAssistant(
+                    AssistantChatItem.EventPick(
+                        id = nextAssistantId(),
+                        action = action,
+                        candidates = matches,
+                        newStart = newStart,
+                        relativeMinutes = relativeMinutes,
+                        newDay = newDay,
+                    ),
+                )
+            }
+            action == AssistantMutateAction.Cancel -> {
+                appendAssistant(
+                    AssistantChatItem.MutateConfirm(
+                        id = nextAssistantId(),
+                        action = AssistantMutateAction.Cancel,
+                        event = matches.first(),
+                    ),
+                )
+            }
+            else -> {
+                val event = matches.first()
+                val resolved = resolveRescheduleTimes(event, newStart, relativeMinutes, newDay)
+                if (resolved == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Укажите новое время: «перенеси … на 13:30» или «на час позже».",
+                        ),
+                    )
+                } else {
+                    appendAssistant(
+                        AssistantChatItem.MutateConfirm(
+                            id = nextAssistantId(),
+                            action = AssistantMutateAction.Reschedule,
+                            event = event,
+                            newStart = resolved.first,
+                            newEnd = resolved.second,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun findEventsForMutate(
+        titleQuery: String,
+        dayHint: LocalDate?,
+    ): List<CalendarEvent> {
+        val days = if (dayHint != null) {
+            listOf(dayHint)
+        } else {
+            val today = LocalDate.now(dayZone)
+            (-1..14).map { today.plusDays(it.toLong()) }
+        }
+        val needle = titleQuery.trim().lowercase(Locale.forLanguageTag("ru"))
+        val found = mutableListOf<CalendarEvent>()
+        for (day in days) {
+            for (event in loadDayEvents(day)) {
+                if (EventCancelled.isCancelledTitle(event.title)) continue
+                if (needle.isBlank()) {
+                    found += event
+                    continue
+                }
+                if (event.title.lowercase(Locale.forLanguageTag("ru")).contains(needle)) {
+                    found += event
+                }
+            }
+        }
+        return found.distinctBy { it.eventId to it.beginMillis }
+            .sortedBy { it.beginMillis }
+            .take(12)
+    }
+
+    private fun resolveRescheduleTimes(
+        event: CalendarEvent,
+        newStart: LocalDateTime?,
+        relativeMinutes: Long?,
+        newDay: LocalDate?,
+    ): Pair<LocalDateTime, LocalDateTime>? {
+        val oldStart = Instant.ofEpochMilli(event.beginMillis).atZone(dayZone).toLocalDateTime()
+        val oldEnd = Instant.ofEpochMilli(event.endMillis).atZone(dayZone).toLocalDateTime()
+        val duration = Duration.between(oldStart, oldEnd)
+        return when {
+            relativeMinutes != null -> {
+                val start = oldStart.plusMinutes(relativeMinutes)
+                start to start.plus(duration)
+            }
+            newStart != null -> newStart to newStart.plus(duration)
+            newDay != null -> {
+                val start = newDay.atTime(oldStart.toLocalTime())
+                start to start.plus(duration)
+            }
+            else -> null
+        }
+    }
+
+    private fun formatAssistantDay(date: LocalDate): String {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM", Locale.forLanguageTag("ru"))
+        return date.format(fmt)
     }
 
     private suspend fun loadDayEvents(day: LocalDate): List<CalendarEvent> =
