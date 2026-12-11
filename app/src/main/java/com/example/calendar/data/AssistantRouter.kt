@@ -57,6 +57,30 @@ sealed class AssistantIntent {
         val draft: EventFormDraft,
         val hour12: Int,
     ) : AssistantIntent()
+    data class EditTask(
+        val query: String,
+        val newTitle: String? = null,
+        val newDate: LocalDate? = null,
+    ) : AssistantIntent()
+    data class DeleteTask(val query: String) : AssistantIntent()
+    data class EditEvent(
+        val titleQuery: String,
+        val dayHint: LocalDate?,
+        val newTitle: String? = null,
+        val newDurationMinutes: Int? = null,
+        val addUrl: String? = null,
+    ) : AssistantIntent()
+    data class SuggestSlots(
+        val date: LocalDate,
+        val durationMinutes: Int,
+        val count: Int = 3,
+    ) : AssistantIntent()
+    data class TimesheetWeekFiltered(
+        val weekOffset: Int = 0,
+        val excludeTitleSubstrings: List<String> = emptyList(),
+        val calendarNameHint: String? = null,
+    ) : AssistantIntent()
+    data object UndoLast : AssistantIntent()
     data class Help(val message: String) : AssistantIntent()
     data class Clarify(val message: String) : AssistantIntent()
     data class Refuse(val message: String) : AssistantIntent()
@@ -177,6 +201,16 @@ object AssistantRouter {
     private val bareTaskish = Regex(
         """(?iu)^\s*(?:завтра|сегодня)\s+.+""",
     )
+    private val editTaskCue = RuRegex.word("""(?:переименуй|измени|сдвинь)\s+задач$w*|задач$w*\s+назови""")
+    private val deleteTaskCue = RuRegex.word("""(?:удали|убери)\s+задач$w*""")
+    private val editEventCue = RuRegex.word(
+        """(?:переименуй|измени\s+название|продли|сократи|добавь\s+ссылк$w*)\s+""",
+    )
+    private val suggestSlotsCue = RuRegex.word(
+        """предложи\s+(?:\d+\s+)?вариант$w*|три\s+вариант$w*|когда\s+свободны\s+с|свободны\s+ли\s+мы""",
+    )
+    private val undoCue = RuRegex.word("""верни\s+как\s+было|отмени\s+последн|undo|вернуть""")
+    private val anaphoraHer = RuRegex.word("""перенеси\s+е[её]|отмени\s+е[её]|сдвинь\s+е[её]""")
 
     fun route(
         text: String,
@@ -211,8 +245,52 @@ object AssistantRouter {
                 rsvpTentative.containsMatchIn(trimmed) -> {
                 return parseRsvp(trimmed, today)
             }
+            undoCue.containsMatchIn(trimmed) -> return AssistantIntent.UndoLast
+            suggestSlotsCue.containsMatchIn(trimmed) -> {
+                val dateHint = AssistantQueryParse.extractDate(trimmed, today)
+                val (dur, _) = AssistantQueryParse.extractDurationMinutes(trimmed, 60)
+                return AssistantIntent.SuggestSlots(
+                    date = if (dateHint.recognized) dateHint.date else today,
+                    durationMinutes = dur,
+                    count = 3,
+                )
+            }
+            deleteTaskCue.containsMatchIn(trimmed) -> {
+                val q = trimmed.replace(deleteTaskCue, " ").replace(Regex("""\s+"""), " ").trim()
+                return if (q.isBlank()) {
+                    AssistantIntent.Clarify("Укажите задачу: «удали задачу Купить молоко».")
+                } else {
+                    AssistantIntent.DeleteTask(q)
+                }
+            }
+            editTaskCue.containsMatchIn(trimmed) -> {
+                val dateHint = AssistantQueryParse.extractDate(trimmed, today)
+                var rest = trimmed.replace(editTaskCue, " ")
+                val newTitle = Regex("""(?iu)(?:назови|в)\s+[«\"]?(.+?)[»\"]?\s*$""").find(rest)
+                    ?.groupValues?.getOrNull(1)?.trim()
+                rest = AssistantQueryParse.stripDateTimeCrumbs(rest).replace(Regex("""\s+"""), " ").trim()
+                return AssistantIntent.EditTask(
+                    query = rest.ifBlank { newTitle.orEmpty() },
+                    newTitle = newTitle,
+                    newDate = if (dateHint.recognized) dateHint.date else null,
+                )
+            }
+            editEventCue.containsMatchIn(trimmed) -> {
+                return parseEditEvent(trimmed, today)
+            }
             timesheet.containsMatchIn(trimmed) -> {
-                return AssistantIntent.TimesheetWeek(weekOffset = weekOffsetOf(trimmed))
+                val offset = weekOffsetOf(trimmed)
+                val exclude = mutableListOf<String>()
+                if (RuRegex.word("""без\s+обед$w*|исключая\s+обед$w*""").containsMatchIn(trimmed)) {
+                    exclude += "обед"
+                }
+                val calHint = Regex("""(?iu)по\s+календар$w*\s+([^\s]+)""").find(trimmed)
+                    ?.groupValues?.getOrNull(1)
+                return if (exclude.isNotEmpty() || calHint != null) {
+                    AssistantIntent.TimesheetWeekFiltered(offset, exclude, calHint)
+                } else {
+                    AssistantIntent.TimesheetWeek(weekOffset = offset)
+                }
             }
             summarizeMonth.containsMatchIn(trimmed) -> {
                 return parseSummarizeMonth(trimmed, today)
@@ -559,6 +637,38 @@ object AssistantRouter {
         weekPast.containsMatchIn(text) -> -1
         weekNext.containsMatchIn(text) -> 1
         else -> 0
+    }
+
+    fun isAnaphoraMutate(text: String): Boolean = anaphoraHer.containsMatchIn(text)
+
+    fun anaphoraAction(text: String): String = when {
+        cancelCue.containsMatchIn(text) -> "cancel"
+        rescheduleCue.containsMatchIn(text) -> "reschedule"
+        else -> "reschedule"
+    }
+
+    private fun parseEditEvent(trimmed: String, today: LocalDate): AssistantIntent {
+        val dateHint = AssistantQueryParse.extractDate(trimmed, today)
+        val url = Regex("""(?iu)https?://\S+""").find(trimmed)?.value
+        val (dur, durKnown) = AssistantQueryParse.extractDurationMinutes(trimmed, 60)
+        var newTitle: String? = null
+        Regex("""(?iu)(?:переименуй|назови)\s+(?:встреч$w*\s+)?(?:«|\")?(.+?)(?:»|\")?(?:\s+в|\s+на|\s*$)""")
+            .find(trimmed)?.groupValues?.getOrNull(1)?.trim()?.let { newTitle = it }
+        val titleQuery = AssistantQueryParse.extractTitleQuery(
+            trimmed
+                .replace(editEventCue, " ")
+                .replace(Regex("""(?iu)https?://\S+"""), " "),
+        )
+        if (titleQuery.isBlank() && newTitle == null && url == null && !durKnown) {
+            return AssistantIntent.Clarify("Укажите встречу: «продли Демо на 2 часа».")
+        }
+        return AssistantIntent.EditEvent(
+            titleQuery = titleQuery.ifBlank { newTitle.orEmpty() },
+            dayHint = if (dateHint.recognized) dateHint.date else null,
+            newTitle = newTitle,
+            newDurationMinutes = if (durKnown) dur else null,
+            addUrl = url,
+        )
     }
 
     private fun parseSummarizeMonth(trimmed: String, today: LocalDate): AssistantIntent {

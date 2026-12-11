@@ -254,6 +254,14 @@ object QuickEventParser {
             }
         }
 
+        var allDay = false
+        if (RuRegex.word("""(?:на\s+)?весь\s+день|целый\s+день|all[\-\s]?day""").containsMatchIn(working)) {
+            allDay = true
+            recognizedDate = true
+            recognizedTime = true
+            working = working.replace(RuRegex.word("""(?:на\s+)?весь\s+день|целый\s+день|all[\-\s]?day"""), " ")
+        }
+
         var location = ""
         var url = ""
         val reminders = mutableListOf<Int>()
@@ -416,6 +424,24 @@ object QuickEventParser {
                 ?: if (recognizedDate || recognizedTime || endTime != null) "Встреча" else return null
         }
 
+        if (allDay) {
+            val start = date.atStartOfDay()
+            return ParsedQuickEvent(
+                title = title,
+                start = start,
+                end = start.plusDays(1),
+                allDay = true,
+                attendees = attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
+                location = location,
+                url = url,
+                reminderMinutesBefore = reminders.distinct(),
+                recognizedDate = true,
+                recognizedTime = true,
+                recognizedDuration = true,
+                ambiguousAttendeeNames = ambiguous.distinct(),
+            )
+        }
+
         val resolvedTime = time ?: run {
             val nextHour = now.toLocalTime()
                 .plusHours(1)
@@ -441,6 +467,7 @@ object QuickEventParser {
             title = title,
             start = start,
             end = end,
+            allDay = false,
             attendees = attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
             location = location,
             url = url,
@@ -460,7 +487,7 @@ object QuickEventParser {
             url = parsed.url,
             allDay = parsed.allDay,
             start = parsed.start,
-            end = parsed.end,
+            end = if (parsed.allDay) parsed.start.toLocalDate().plusDays(1).atStartOfDay() else parsed.end,
             calendarId = calendarId,
             // Keep name-only invitees on the confirm card; writer filters blank emails.
             attendees = parsed.attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },

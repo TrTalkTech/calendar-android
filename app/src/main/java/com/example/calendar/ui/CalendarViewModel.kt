@@ -20,6 +20,7 @@ import com.example.calendar.data.AccountSlotsState
 import com.example.calendar.data.AppTaskMarker
 import com.example.calendar.data.AssistantFreeBusy
 import com.example.calendar.data.AssistantIntent
+import com.example.calendar.data.AssistantQueryParse
 import com.example.calendar.data.AssistantReports
 import com.example.calendar.data.AssistantRouter
 import com.example.calendar.data.AssistantRsvpAnswer
@@ -174,6 +175,8 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val confirmingAssistantEventIds = mutableSetOf<Long>()
     private val confirmingAssistantMutateIds = mutableSetOf<Long>()
     private var pendingAmbiguousTime: AssistantIntent.AmbiguousTime? = null
+    private var lastAssistantEventRef: CalendarEvent? = null
+    private var lastUndoableDelete: CalendarEvent? = null
 
     private val _assistantNavigateDay = MutableSharedFlow<LocalDate>(extraBufferCapacity = 1)
     val assistantNavigateDay: SharedFlow<LocalDate> = _assistantNavigateDay.asSharedFlow()
@@ -872,6 +875,29 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         .lastOrNull { !it.confirmed }
                     if (pendingDraft != null && AssistantRouter.isDraftDialogue(trimmed)) {
                         handleDraftDialogue(pendingDraft, trimmed)
+                    } else if (AssistantRouter.isAnaphoraMutate(trimmed) && lastAssistantEventRef != null) {
+                        val ref = lastAssistantEventRef!!
+                        when (AssistantRouter.anaphoraAction(trimmed)) {
+                            "cancel" -> handleMutateLookup(
+                                action = AssistantMutateAction.Cancel,
+                                titleQuery = ref.title,
+                                dayHint = Instant.ofEpochMilli(ref.beginMillis)
+                                    .atZone(dayZone).toLocalDate(),
+                            )
+                            else -> {
+                                val relative = AssistantQueryParse.extractRelativeShift(trimmed)
+                                val time = AssistantQueryParse.extractTime(trimmed)
+                                val day = Instant.ofEpochMilli(ref.beginMillis)
+                                    .atZone(dayZone).toLocalDate()
+                                handleMutateLookup(
+                                    action = AssistantMutateAction.Reschedule,
+                                    titleQuery = ref.title,
+                                    dayHint = day,
+                                    newStart = time.time?.let { day.atTime(it) },
+                                    relativeMinutes = relative?.minutes,
+                                )
+                            }
+                        }
                     } else {
                         val calendarId = _accountSlots.value.active().defaultEventCalendarId
                         val intent = AssistantRouter.route(
@@ -1050,6 +1076,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 if (ok) {
+                    lastAssistantEventRef = latest.event
+                    if (latest.action == AssistantMutateAction.Cancel) {
+                        lastUndoableDelete = latest.event
+                    }
                     val day = when (latest.action) {
                         AssistantMutateAction.Reschedule ->
                             latest.newStart?.toLocalDate()
@@ -1460,6 +1490,205 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         AssistantReports.timesheet(events, weekStart, dayZone),
                     ),
                 )
+            }
+            is AssistantIntent.TimesheetWeekFiltered -> {
+                val weekStart = currentWeekStart().plusWeeks(intent.weekOffset.toLong())
+                var events = loadWeekEvents(weekStart)
+                for (sub in intent.excludeTitleSubstrings) {
+                    events = events.filterNot { it.title.contains(sub, ignoreCase = true) }
+                }
+                if (!intent.calendarNameHint.isNullOrBlank()) {
+                    val hint = intent.calendarNameHint
+                    events = events.filter {
+                        it.calendarName?.contains(hint, ignoreCase = true) == true
+                    }
+                }
+                appendAssistant(
+                    AssistantChatItem.Timesheet(
+                        nextAssistantId(),
+                        AssistantReports.timesheet(events, weekStart, dayZone),
+                    ),
+                )
+            }
+            is AssistantIntent.SuggestSlots -> {
+                val events = loadDayEvents(intent.date)
+                val report = AssistantFreeBusy.findSlots(
+                    date = intent.date,
+                    events = events,
+                    zone = dayZone,
+                    durationMinutes = intent.durationMinutes,
+                )
+                val top = report.slots.take(intent.count)
+                val text = if (top.isEmpty()) {
+                    "Нет свободных окон на ${formatAssistantDay(intent.date)}."
+                } else {
+                    "Варианты (${intent.durationMinutes} мин) ${formatAssistantDay(intent.date)}: " +
+                        top.joinToString("; ") { AssistantFreeBusy.formatSlot(it) }
+                }
+                appendAssistant(AssistantChatItem.FreeBusy(nextAssistantId(), report, text))
+            }
+            is AssistantIntent.UndoLast -> {
+                val snapshot = lastUndoableDelete
+                if (snapshot == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Нечего возвращать — нет последнего удаления из чата.",
+                        ),
+                    )
+                } else {
+                    val calendarId = snapshot.calendarId
+                        ?: _accountSlots.value.active().defaultEventCalendarId
+                    if (calendarId == null) {
+                        appendAssistant(
+                            AssistantChatItem.Text(nextAssistantId(), "Нет календаря для восстановления."),
+                        )
+                    } else {
+                        val start = Instant.ofEpochMilli(snapshot.beginMillis)
+                            .atZone(dayZone).toLocalDateTime()
+                        val end = Instant.ofEpochMilli(snapshot.endMillis)
+                            .atZone(dayZone).toLocalDateTime()
+                        val uri = withContext(Dispatchers.IO) {
+                            eventWriter.insertEvent(
+                                calendarId = calendarId,
+                                title = snapshot.title,
+                                location = snapshot.location.ifBlank { null },
+                                description = snapshot.notes.ifBlank { null },
+                                url = null,
+                                allDay = snapshot.allDay,
+                                start = start,
+                                end = end,
+                                zone = dayZone,
+                                attendees = snapshot.attendees,
+                            )
+                        }
+                        lastUndoableDelete = null
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                if (uri != null) "Вернул «${snapshot.title}»." else "Не удалось вернуть.",
+                            ),
+                        )
+                        if (uri != null) {
+                            selectDate(start.toLocalDate())
+                            loadEventsForSelectedDay()
+                        }
+                    }
+                }
+            }
+            is AssistantIntent.DeleteTask -> {
+                reloadTasks(showLoading = false)
+                val matches = _tasks.value.filter {
+                    !it.done && it.title.contains(intent.query, ignoreCase = true)
+                }
+                when {
+                    matches.isEmpty() -> appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Не нашёл задачу «${intent.query}»."),
+                    )
+                    matches.size > 1 -> appendAssistant(
+                        AssistantChatItem.TaskPick(nextAssistantId(), matches),
+                    )
+                    else -> {
+                        val task = matches.first()
+                        val ok = withContext(Dispatchers.IO) { taskRepository.deleteTask(task.eventId) }
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                if (ok) "Удалил задачу «${task.title}»." else "Не удалось удалить задачу.",
+                            ),
+                        )
+                        if (ok) reloadTasks(showLoading = false)
+                    }
+                }
+            }
+            is AssistantIntent.EditTask -> {
+                reloadTasks(showLoading = false)
+                val matches = _tasks.value.filter {
+                    !it.done && it.title.contains(intent.query, ignoreCase = true)
+                }
+                when {
+                    matches.isEmpty() -> appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Не нашёл задачу «${intent.query}»."),
+                    )
+                    matches.size > 1 -> appendAssistant(
+                        AssistantChatItem.TaskPick(nextAssistantId(), matches),
+                    )
+                    else -> {
+                        val task = matches.first()
+                        val ok = withContext(Dispatchers.IO) {
+                            taskRepository.updateTask(
+                                eventId = task.eventId,
+                                calendarId = task.calendarId,
+                                title = intent.newTitle ?: task.title,
+                                date = intent.newDate ?: task.date,
+                                notes = task.notes,
+                                reminderMinutesBefore = task.reminderMinutesBefore,
+                                done = false,
+                            )
+                        }
+                        appendAssistant(
+                            AssistantChatItem.Text(
+                                nextAssistantId(),
+                                if (ok) "Обновил задачу." else "Не удалось обновить задачу.",
+                            ),
+                        )
+                        if (ok) reloadTasks(showLoading = false)
+                    }
+                }
+            }
+            is AssistantIntent.EditEvent -> {
+                val matches = findEventsForMutate(intent.titleQuery, intent.dayHint)
+                when {
+                    matches.isEmpty() -> appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Не нашёл встречу «${intent.titleQuery}»."),
+                    )
+                    matches.size > 1 -> appendAssistant(
+                        AssistantChatItem.EventPick(
+                            nextAssistantId(),
+                            AssistantMutateAction.Reschedule,
+                            matches,
+                        ),
+                    )
+                    else -> {
+                        val event = matches.first()
+                        lastAssistantEventRef = event
+                        val start = Instant.ofEpochMilli(event.beginMillis)
+                            .atZone(dayZone).toLocalDateTime()
+                        val end = Instant.ofEpochMilli(event.endMillis)
+                            .atZone(dayZone).toLocalDateTime()
+                        val newEnd = intent.newDurationMinutes?.let { start.plusMinutes(it.toLong()) } ?: end
+                        val calendarId = event.calendarId
+                            ?: _accountSlots.value.active().defaultEventCalendarId
+                        if (calendarId == null) {
+                            appendAssistant(
+                                AssistantChatItem.Text(nextAssistantId(), "Нет календаря для правки."),
+                            )
+                        } else {
+                            val ok = withContext(Dispatchers.IO) {
+                                eventWriter.updateEvent(
+                                    eventId = event.eventId,
+                                    calendarId = calendarId,
+                                    title = intent.newTitle ?: event.title,
+                                    location = event.location.ifBlank { null },
+                                    description = event.notes.ifBlank { null },
+                                    url = intent.addUrl ?: null,
+                                    allDay = event.allDay,
+                                    start = start,
+                                    end = newEnd,
+                                    zone = dayZone,
+                                    attendees = event.attendees,
+                                ) >= 0
+                            }
+                            appendAssistant(
+                                AssistantChatItem.Text(
+                                    nextAssistantId(),
+                                    if (ok) "Обновил «${intent.newTitle ?: event.title}»." else "Не удалось обновить.",
+                                ),
+                            )
+                            if (ok) loadEventsForSelectedDay()
+                        }
+                    }
+                }
             }
             is AssistantIntent.WhenIs -> {
                 val found = findUpcomingByTitle(intent.query)

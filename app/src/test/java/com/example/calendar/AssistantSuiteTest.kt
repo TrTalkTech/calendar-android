@@ -330,6 +330,26 @@ class AssistantSuiteTest {
     }
 
     @Test
+    fun router_batch6_allDaySuggestUndoFilters() {
+        val allDay = QuickEventParser.parse("Отпуск завтра на весь день", now)!!
+        assertTrue(allDay.allDay)
+
+        assertTrue(
+            AssistantRouter.route("Предложи 3 варианта на час завтра", now) is AssistantIntent.SuggestSlots,
+        )
+        assertTrue(AssistantRouter.route("Верни как было", now) is AssistantIntent.UndoLast)
+        assertTrue(AssistantRouter.route("Удали задачу молоко", now) is AssistantIntent.DeleteTask)
+
+        val ts = AssistantRouter.route("Таймшит за неделю без обедов", now)
+        assertTrue(ts is AssistantIntent.TimesheetWeekFiltered)
+        assertTrue((ts as AssistantIntent.TimesheetWeekFiltered).excludeTitleSubstrings.any {
+            it.contains("обед", ignoreCase = true)
+        })
+
+        assertTrue(AssistantRouter.isAnaphoraMutate("перенеси её на 15:00"))
+    }
+
+    @Test
     fun router_batch5_recurringRsvpClarifyTime() {
         val standup = AssistantRouter.route("Стендап каждый будний в 10", now) as AssistantIntent.CreateEvent
         assertEquals("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", standup.draft.recurrenceRule)
