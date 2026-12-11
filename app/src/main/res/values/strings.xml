@@ -58,6 +58,10 @@
     <string name="assistant_search_title">Поиск: %1$s</string>
     <string name="assistant_search_empty">Ничего не нашлось.</string>
     <string name="assistant_tasks_title">Задачи</string>
+    <string name="assistant_tasks_today_title">Задачи на сегодня</string>
+    <string name="assistant_tasks_tomorrow_title">Задачи на завтра</string>
+    <string name="assistant_tasks_overdue_title">Просроченные задачи</string>
+    <string name="assistant_pick_task">Какую задачу отметить?</string>
     <string name="tasks_empty">Нет открытых задач.</string>
     <string name="tasks_title">Задачи</string>
     <string name="tasks_new_title">Новая задача</string>

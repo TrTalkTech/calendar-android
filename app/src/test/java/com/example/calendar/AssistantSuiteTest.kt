@@ -3,6 +3,7 @@ package com.example.calendar
 import com.example.calendar.data.AssistantIntent
 import com.example.calendar.data.AssistantReports
 import com.example.calendar.data.AssistantRouter
+import com.example.calendar.data.AssistantTaskFilter
 import com.example.calendar.data.CalendarEvent
 import com.example.calendar.data.EventFormDraft
 import com.example.calendar.data.EventInvitee
@@ -172,13 +173,13 @@ class AssistantSuiteTest {
 
     @Test
     fun router_prioritizesTimesheetOverSummary() {
-        assertRoute("СВОДКА: сколько часов за неделю?", AssistantIntent.TimesheetWeek)
-        assertRoute("Отчёт по часам", AssistantIntent.TimesheetWeek)
+        assertRoute("СВОДКА: сколько часов за неделю?", AssistantIntent.TimesheetWeek())
+        assertRoute("Отчёт по часам", AssistantIntent.TimesheetWeek())
     }
 
     @Test
     fun router_matchesRussianSummaryInflection() {
-        assertRoute("Покажи ИТОГИ НЕДЕЛИ!", AssistantIntent.SummarizeWeek)
+        assertRoute("Покажи ИТОГИ НЕДЕЛИ!", AssistantIntent.SummarizeWeek())
     }
 
     @Test
@@ -189,8 +190,8 @@ class AssistantSuiteTest {
 
     @Test
     fun router_listsTasksOnlyForRecognizedWholeInput() {
-        assertRoute("  ЗАДАЧИ на СЕГОДНЯ  ", AssistantIntent.ListTasks)
-        assertRoute("Мои задачи", AssistantIntent.ListTasks)
+        assertRoute("  ЗАДАЧИ на СЕГОДНЯ  ", AssistantIntent.ListTasks(AssistantTaskFilter.Today))
+        assertRoute("Мои задачи", AssistantIntent.ListTasks(AssistantTaskFilter.All))
         assertUnrecognized("Задачник")
     }
 
@@ -325,6 +326,46 @@ class AssistantSuiteTest {
         )
         assertTrue(empty.dayFullyFree)
         assertEquals(1, empty.slots.size)
+    }
+
+    @Test
+    fun router_batch3_draftDialogueHelpers() {
+        assertTrue(AssistantRouter.isDraftConfirm("ок"))
+        assertTrue(AssistantRouter.isDraftConfirm("да"))
+        assertTrue(AssistantRouter.isDraftCancel("отмена"))
+        assertEquals(java.time.LocalTime.of(13, 30), AssistantRouter.parseDraftEditTime("нет, в 13:30"))
+        assertEquals(java.time.LocalTime.of(13, 0), AssistantRouter.parseDraftEditTime("в 13"))
+    }
+
+    @Test
+    fun router_batch3_taskFiltersDatesPeriodsWhenIs() {
+        assertRoute("Задачи на завтра", AssistantIntent.ListTasks(AssistantTaskFilter.Tomorrow))
+        assertRoute("Просроченные задачи", AssistantIntent.ListTasks(AssistantTaskFilter.Overdue))
+        assertEquals(
+            AssistantIntent.CreateTask("Отчёт", LocalDate.of(2026, 12, 4)),
+            AssistantRouter.route("Создай задачу отчёт в пятницу", now),
+        )
+        assertEquals(
+            AssistantIntent.CreateTask("Бюджет", LocalDate.of(2026, 12, 15)),
+            AssistantRouter.route("Создай задачу бюджет 15 декабря", now),
+        )
+        assertEquals(
+            AssistantIntent.SummarizeWeek(-1),
+            AssistantRouter.route("Сводка за прошлую неделю", now),
+        )
+        assertEquals(
+            AssistantIntent.TimesheetWeek(1),
+            AssistantRouter.route("Таймшит за следующую неделю", now),
+        )
+        assertEquals(
+            AssistantIntent.WhenIs("синк"),
+            AssistantRouter.route("Когда синк?", now),
+        )
+        assertTrue(AssistantRouter.route("Что дальше?", now) is AssistantIntent.NextEvent)
+        assertEquals(
+            AssistantIntent.CompleteTask("молоко"),
+            AssistantRouter.route("Отметь задачу молоко завтра", now),
+        )
     }
 
     @Test

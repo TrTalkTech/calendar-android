@@ -5,13 +5,15 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Locale
 
+enum class AssistantTaskFilter { All, Today, Tomorrow, Overdue }
+
 sealed class AssistantIntent {
     data class CreateEvent(val draft: EventFormDraft, val parsed: ParsedQuickEvent) : AssistantIntent()
-    data object SummarizeWeek : AssistantIntent()
+    data class SummarizeWeek(val weekOffset: Int = 0) : AssistantIntent()
     data class SummarizeDay(val date: LocalDate) : AssistantIntent()
-    data object TimesheetWeek : AssistantIntent()
+    data class TimesheetWeek(val weekOffset: Int = 0) : AssistantIntent()
     data class Search(val query: String) : AssistantIntent()
-    data object ListTasks : AssistantIntent()
+    data class ListTasks(val filter: AssistantTaskFilter = AssistantTaskFilter.All) : AssistantIntent()
     data class CreateTask(val title: String, val date: LocalDate) : AssistantIntent()
     data class CompleteTask(val query: String) : AssistantIntent()
     data class CheckFree(
@@ -31,6 +33,8 @@ sealed class AssistantIntent {
         val dayHint: LocalDate?,
     ) : AssistantIntent()
     data class NavigateDay(val date: LocalDate) : AssistantIntent()
+    data class WhenIs(val query: String) : AssistantIntent()
+    data object NextEvent : AssistantIntent()
     data class Help(val message: String) : AssistantIntent()
     data class Clarify(val message: String) : AssistantIntent()
     data class Refuse(val message: String) : AssistantIntent()
@@ -42,17 +46,39 @@ object AssistantRouter {
     private val w = RuRegex.W
 
     private val summarize = RuRegex.word(
-        """сводк$w*|итог$w*\s+недел$w*|что\s+на\s+(этой\s+)?недел$w*|на\s+этой\s+недел$w*|регулярн$w*""",
+        """сводк$w*|итог$w*\s+недел$w*|что\s+на\s+(этой\s+|прошлой\s+|следующей\s+)?недел$w*|на\s+(этой\s+|прошлой\s+|следующей\s+)?недел$w*|регулярн$w*""",
     )
     private val timesheet = RuRegex.word(
         """таймшит$w*|timesheet|сколько\s+часов|отч[её]т\s+по\s+час$w*|занятость\s+за\s+недел$w*|часы\s+за\s+недел$w*""",
     )
     private val search = RuRegex.word("""найди|найти|поиск|ищи|где\s+встреч$w*""")
+    private val listTasksToday = Regex(
+        """(?iu)^\s*задачи\s+на\s+сегодня\s*$|^\s*сегодняшние\s+задачи\s*$""",
+    )
+    private val listTasksTomorrow = Regex(
+        """(?iu)^\s*задачи\s+на\s+завтра\s*$|^\s*завтрашние\s+задачи\s*$""",
+    )
+    private val listTasksOverdue = Regex(
+        """(?iu)^\s*просроченн$w*\s+задач$w*\s*$|^\s*задачи\s+просроченн$w*\s*$""",
+    )
     private val listTasks = Regex(
         """(?iu)^\s*задачи(?:\s+на\s+сегодня)?\s*$|^\s*список\s+задач$w*\s*$|^\s*мои\s+задачи\s*$|^\s*открытые\s+задачи\s*$""",
     )
     private val createTask = RuRegex.word("""(?:создай|создать|добавь|добавить)\s+задач$w*""")
     private val completeTask = RuRegex.word("""(?:отметь|закрой|выполни|сделал(?:а)?)\s+задач$w*""")
+    private val weekPast = RuRegex.word("""прошл$w*\s+недел$w*|за\s+прошл""")
+    private val weekNext = RuRegex.word("""следующ$w*\s+недел$w*|на\s+следующ""")
+    private val whenIsCue = Regex("""(?iu)(?<!$w)когда(?!$w)""")
+    private val nextEventCue = RuRegex.word("""что\s+(?:у\s+меня\s+)?дальше|что\s+дальше|следующ$w*\s+встреч$w*""")
+    private val draftConfirm = Regex(
+        """(?iu)^\s*(?:ок|окей|да|добавляй|добавь|подтверждаю|верно|хорошо)\s*[!.]?\s*$""",
+    )
+    private val draftCancel = Regex(
+        """(?iu)^\s*(?:отмена|отменить|не\s+надо|не\s+добавляй|не\s+создавай|cancel)\s*[!.]?\s*$""",
+    )
+    private val draftEditTime = Regex(
+        """(?iu)^\s*(?:нет,?\s*)?(?:давай\s+)?(?:в|на)\s+(\d{1,2})(?:[:.](\d{2}))?\s*$""",
+    )
 
     private val refuseMass = RuRegex.word(
         """удали\s+вс[её]|удали\s+все\s+встреч$w*|очисти\s+календар$w*|очистить\s+календар$w*""",
@@ -76,10 +102,24 @@ object AssistantRouter {
     private val openDayCue = RuRegex.word(
         """открой|открыть|покажи\s+календар$w*|перейди\s+на|перейти\s+на""",
     )
-    private val whenIsStub = RuRegex.word(
-        """когда\s+(?:следующ$w*\s+)?(?:синк|демо|встреч$w*|созвон)|что\s+(?:у\s+меня\s+)?дальше|что\s+дальше""",
-    )
     private val findSlotCue = RuRegex.word("""найди\s+время""")
+
+    /** True when short reply edits/confirms an open create card. */
+    fun isDraftDialogue(text: String): Boolean {
+        val t = text.trim()
+        return draftConfirm.matches(t) || draftCancel.matches(t) || draftEditTime.matches(t)
+    }
+
+    fun parseDraftEditTime(text: String): LocalTime? {
+        val match = draftEditTime.matchEntire(text.trim()) ?: return null
+        val h = match.groupValues[1].toIntOrNull() ?: return null
+        val m = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+        if (h !in 0..23 || m !in 0..59) return null
+        return LocalTime.of(h, m)
+    }
+
+    fun isDraftConfirm(text: String): Boolean = draftConfirm.matches(text.trim())
+    fun isDraftCancel(text: String): Boolean = draftCancel.matches(text.trim())
     private val implicitTask = Regex(
         """(?iu)(?<!$w)(?:напомни(?:ть)?|не\s+забыть|todo:)(?!$w)|(?<!$w)(?:надо|нужно)(?!$w)\s+\S""",
     )
@@ -111,8 +151,12 @@ object AssistantRouter {
                     "Ок, встречу не создаю. Если нужно отменить уже существующую — напишите «отмени …».",
                 )
             }
-            timesheet.containsMatchIn(trimmed) -> return AssistantIntent.TimesheetWeek
-            summarize.containsMatchIn(trimmed) -> return AssistantIntent.SummarizeWeek
+            timesheet.containsMatchIn(trimmed) -> {
+                return AssistantIntent.TimesheetWeek(weekOffset = weekOffsetOf(trimmed))
+            }
+            summarize.containsMatchIn(trimmed) -> {
+                return AssistantIntent.SummarizeWeek(weekOffset = weekOffsetOf(trimmed))
+            }
             agendaCue.containsMatchIn(trimmed) && relativeDayWord.containsMatchIn(trimmed) &&
                 !summarize.containsMatchIn(trimmed) -> {
                 val dayWord = extractAgendaDayWord(trimmed) ?: "сегодня"
@@ -121,10 +165,18 @@ object AssistantRouter {
             freeBusyCue.containsMatchIn(trimmed) || findSlotCue.containsMatchIn(trimmed) -> {
                 return parseCheckFree(trimmed, today)
             }
-            whenIsStub.containsMatchIn(trimmed) -> {
-                return AssistantIntent.Clarify(
-                    "Пока не умею отвечать «когда … / что дальше». Спросите «что сегодня» или «найди …».",
-                )
+            nextEventCue.containsMatchIn(trimmed) -> return AssistantIntent.NextEvent
+            whenIsCue.containsMatchIn(trimmed) -> {
+                val query = trimmed
+                    .replace(whenIsCue, " ")
+                    .replace(RuRegex.word("""следующ$w*|встреч$w*|созвон|событи$w*"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim(' ', '?', '!', '«', '»', '"')
+                return if (query.isBlank()) {
+                    AssistantIntent.NextEvent
+                } else {
+                    AssistantIntent.WhenIs(query)
+                }
             }
             rescheduleCue.containsMatchIn(trimmed) -> {
                 return parseReschedule(trimmed, now)
@@ -136,10 +188,26 @@ object AssistantRouter {
                 !looksLikeEvent(lower) -> {
                 return parseNavigate(trimmed, today)
             }
-            listTasks.containsMatchIn(trimmed) -> return AssistantIntent.ListTasks
+            listTasksOverdue.containsMatchIn(trimmed) ->
+                return AssistantIntent.ListTasks(AssistantTaskFilter.Overdue)
+            listTasksTomorrow.containsMatchIn(trimmed) ->
+                return AssistantIntent.ListTasks(AssistantTaskFilter.Tomorrow)
+            listTasksToday.containsMatchIn(trimmed) || listTasks.containsMatchIn(trimmed) -> {
+                // Chip «Задачи на сегодня» and bare «задачи на сегодня» → Today filter.
+                val filter = if (
+                    listTasksToday.containsMatchIn(trimmed) ||
+                    RuRegex.word("""на\s+сегодня""").containsMatchIn(trimmed)
+                ) {
+                    AssistantTaskFilter.Today
+                } else {
+                    AssistantTaskFilter.All
+                }
+                return AssistantIntent.ListTasks(filter)
+            }
             completeTask.containsMatchIn(trimmed) -> {
-                val query = trimmed
+                var query = trimmed
                     .replace(completeTask, " ")
+                    .replace(RuRegex.word("""сегодня|завтра|послезавтра|вчера"""), " ")
                     .replace(Regex("""\s+"""), " ")
                     .trim(' ', '«', '»', '"')
                 return if (query.isBlank()) {
@@ -280,17 +348,10 @@ object AssistantRouter {
 
     private fun parseCreateTask(trimmed: String, now: LocalDateTime): AssistantIntent {
         var rest = trimmed.replace(createTask, " ").replace(Regex("""\s+"""), " ").trim()
-        var date = now.toLocalDate()
-        when {
-            RuRegex.containsWord(rest, "завтра") -> {
-                date = now.toLocalDate().plusDays(1)
-                rest = rest.replace(RuRegex.word("завтра"), " ").trim()
-            }
-            RuRegex.containsWord(rest, "сегодня") -> {
-                rest = rest.replace(RuRegex.word("сегодня"), " ").trim()
-            }
-        }
-        rest = rest.trim(' ', '«', '»', '"', ':')
+        val dateHint = AssistantQueryParse.extractDate(rest, now.toLocalDate())
+        val date = if (dateHint.recognized) dateHint.date else now.toLocalDate()
+        rest = AssistantQueryParse.stripDateTimeCrumbs(rest)
+            .trim(' ', '«', '»', '"', ':')
         return if (rest.isBlank()) {
             AssistantIntent.Help("Укажите текст задачи: «создай задачу Купить молоко».")
         } else {
@@ -304,22 +365,21 @@ object AssistantRouter {
             .replace(RuRegex.word("""надо|нужно"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', '«', '»', '"', ':', ',')
-        var date = now.toLocalDate()
-        when {
-            RuRegex.containsWord(rest, "завтра") -> {
-                date = now.toLocalDate().plusDays(1)
-                rest = rest.replace(RuRegex.word("завтра"), " ").trim()
-            }
-            RuRegex.containsWord(rest, "сегодня") -> {
-                rest = rest.replace(RuRegex.word("сегодня"), " ").trim()
-            }
-        }
-        rest = rest.trim(' ', '«', '»', '"', ':', ',')
+        val dateHint = AssistantQueryParse.extractDate(rest, now.toLocalDate())
+        val date = if (dateHint.recognized) dateHint.date else now.toLocalDate()
+        rest = AssistantQueryParse.stripDateTimeCrumbs(rest)
+            .trim(' ', '«', '»', '"', ':', ',')
         return if (rest.isBlank()) {
             AssistantIntent.Help("Укажите текст: «напомни купить молоко» или «надо позвонить маме».")
         } else {
             AssistantIntent.CreateTask(rest.replaceFirstChar { it.titlecase(locale) }, date)
         }
+    }
+
+    private fun weekOffsetOf(text: String): Int = when {
+        weekPast.containsMatchIn(text) -> -1
+        weekNext.containsMatchIn(text) -> 1
+        else -> 0
     }
 
     private fun extractAgendaDayWord(text: String): String? =

@@ -53,6 +53,7 @@ import com.example.calendar.AppLocale
 import com.example.calendar.R
 import com.example.calendar.RussianDateFormat
 import com.example.calendar.data.AssistantReports
+import com.example.calendar.data.AssistantTaskFilter
 import com.example.calendar.data.CalendarEvent
 import com.example.calendar.data.CalendarTask
 import com.example.calendar.data.EventFormDraft
@@ -84,7 +85,16 @@ sealed class AssistantChatItem {
     data class WeekSummary(val id: Long, val report: WeekSummaryReport) : AssistantChatItem()
     data class Timesheet(val id: Long, val report: TimesheetReport) : AssistantChatItem()
     data class SearchResults(val id: Long, val query: String, val events: List<CalendarEvent>) : AssistantChatItem()
-    data class TaskResults(val id: Long, val tasks: List<CalendarTask>, val today: LocalDate) : AssistantChatItem()
+    data class TaskResults(
+        val id: Long,
+        val tasks: List<CalendarTask>,
+        val today: LocalDate,
+        val filter: AssistantTaskFilter = AssistantTaskFilter.All,
+    ) : AssistantChatItem()
+    data class TaskPick(
+        val id: Long,
+        val candidates: List<CalendarTask>,
+    ) : AssistantChatItem()
     data class FreeBusy(
         val id: Long,
         val report: com.example.calendar.data.FreeBusyReport,
@@ -118,6 +128,7 @@ fun AssistantScreen(
     onConfirmEvent: (AssistantChatItem.EventConfirm) -> Unit,
     onConfirmMutate: (AssistantChatItem.MutateConfirm) -> Unit,
     onPickEvent: (AssistantChatItem.EventPick, CalendarEvent) -> Unit,
+    onPickTask: (AssistantChatItem.TaskPick, CalendarTask) -> Unit,
     onOpenEvent: (CalendarEvent) -> Unit,
     onOpenDay: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
@@ -194,6 +205,11 @@ fun AssistantScreen(
                     is AssistantChatItem.TaskResults -> TaskResultsCard(
                         tasks = item.tasks,
                         today = item.today,
+                        filter = item.filter,
+                    )
+                    is AssistantChatItem.TaskPick -> TaskPickCard(
+                        item = item,
+                        onPick = { task -> onPickTask(item, task) },
                     )
                     is AssistantChatItem.FreeBusy -> FreeBusyCard(
                         summary = item.summary,
@@ -310,6 +326,7 @@ private fun AssistantChatItem.idKey(): Long = when (this) {
     is AssistantChatItem.Timesheet -> id
     is AssistantChatItem.SearchResults -> id
     is AssistantChatItem.TaskResults -> id
+    is AssistantChatItem.TaskPick -> id
     is AssistantChatItem.FreeBusy -> id
     is AssistantChatItem.MutateConfirm -> id
     is AssistantChatItem.EventPick -> id
@@ -832,7 +849,17 @@ private fun SearchResultsCard(
 }
 
 @Composable
-private fun TaskResultsCard(tasks: List<CalendarTask>, today: LocalDate) {
+private fun TaskResultsCard(
+    tasks: List<CalendarTask>,
+    today: LocalDate,
+    filter: AssistantTaskFilter = AssistantTaskFilter.All,
+) {
+    val title = when (filter) {
+        AssistantTaskFilter.Today -> stringResource(R.string.assistant_tasks_today_title)
+        AssistantTaskFilter.Tomorrow -> stringResource(R.string.assistant_tasks_tomorrow_title)
+        AssistantTaskFilter.Overdue -> stringResource(R.string.assistant_tasks_overdue_title)
+        AssistantTaskFilter.All -> stringResource(R.string.assistant_tasks_title)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -841,7 +868,7 @@ private fun TaskResultsCard(tasks: List<CalendarTask>, today: LocalDate) {
             .padding(14.dp),
     ) {
         Text(
-            text = stringResource(R.string.assistant_tasks_title),
+            text = title,
             fontWeight = FontWeight.SemiBold,
             color = MacColors.primaryLabel,
         )
@@ -865,6 +892,39 @@ private fun TaskResultsCard(tasks: List<CalendarTask>, today: LocalDate) {
                     modifier = Modifier.padding(top = 6.dp),
                     color = MacColors.primaryLabel,
                     style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskPickCard(
+    item: AssistantChatItem.TaskPick,
+    onPick: (CalendarTask) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MacColors.contentBackground)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.assistant_pick_task),
+            style = MaterialTheme.typography.labelMedium,
+            color = MacColors.secondaryLabel,
+        )
+        item.candidates.forEach { task ->
+            TextButton(
+                onClick = { onPick(task) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "${task.title} · ${RussianDateFormat.dayAndMonthGenitive(task.date)}",
+                    color = MacColors.primaryLabel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
