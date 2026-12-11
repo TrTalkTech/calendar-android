@@ -1153,20 +1153,92 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 appendAssistant(AssistantChatItem.Text(nextAssistantId(), message))
             }
             is AssistantIntent.CreateEvent -> {
-                val dayEvents = loadDayEvents(intent.draft.start.toLocalDate())
+                var draft = intent.draft
+                if (draft.notes.startsWith("cal:")) {
+                    val hint = draft.notes.removePrefix("cal:")
+                    val match = _deviceCalendars.value.firstOrNull {
+                        it.displayName.contains(hint, ignoreCase = true)
+                    }
+                    if (match != null) {
+                        draft = draft.copy(calendarId = match.id, notes = "")
+                    } else {
+                        draft = draft.copy(notes = "")
+                    }
+                }
+                val dayEvents = loadDayEvents(draft.start.toLocalDate())
                 val conflicts = AssistantFreeBusy.conflictingEvents(
-                    intent.draft.start,
-                    intent.draft.end,
+                    draft.start,
+                    draft.end,
                     dayEvents,
                     dayZone,
                 )
                 appendAssistant(
                     AssistantChatItem.EventConfirm(
                         id = nextAssistantId(),
-                        draft = intent.draft,
+                        draft = draft,
                         conflictTitles = conflicts.map { it.title.ifBlank { "Без названия" } },
                     ),
                 )
+            }
+            is AssistantIntent.SummarizeMonth -> {
+                val start = intent.month.atDay(1)
+                val end = intent.month.atEndOfMonth()
+                val events = mutableListOf<CalendarEvent>()
+                var day = start
+                while (!day.isAfter(end)) {
+                    events += loadDayEvents(day)
+                    day = day.plusDays(1)
+                }
+                // Reuse week card shape: weekStart=month start, days=all days with events.
+                val report = AssistantReports.weekSummary(events, start, dayZone).copy(
+                    weekEnd = end,
+                    days = (0 until intent.month.lengthOfMonth()).map { offset ->
+                        val d = start.plusDays(offset.toLong())
+                        WeekSummaryDay(
+                            d,
+                            events.filter {
+                                Instant.ofEpochMilli(it.beginMillis).atZone(dayZone).toLocalDate() == d
+                            }.map {
+                                com.example.calendar.data.WeekSummaryEvent(
+                                    it,
+                                    EventCancelled.isCancelledTitle(it.title),
+                                )
+                            },
+                        )
+                    },
+                )
+                appendAssistant(AssistantChatItem.WeekSummary(nextAssistantId(), report))
+            }
+            is AssistantIntent.SwitchProfile -> {
+                val slots = _accountSlots.value
+                val needle = intent.query.lowercase(Locale.forLanguageTag("ru"))
+                val hit = slots.slots.withIndex().firstOrNull { (idx, slot) ->
+                    if (!slot.isConfigured && !slot.isReserved) return@firstOrNull false
+                    val name = slot.accountName.orEmpty().lowercase(Locale.forLanguageTag("ru"))
+                    name.contains(needle) ||
+                        _deviceCalendars.value.any { cal ->
+                            slot.eventCalendarIds.contains(cal.id) &&
+                                cal.displayName.lowercase(Locale.forLanguageTag("ru")).contains(needle)
+                        }
+                }
+                if (hit == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Не нашёл профиль «${intent.query}».",
+                        ),
+                    )
+                } else {
+                    val updated = slots.copy(activeIndex = hit.index)
+                    _accountSlots.value = updated
+                    accountSlotsPreferences.write(updated)
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Переключил профиль на «${hit.value.accountName ?: intent.query}».",
+                        ),
+                    )
+                }
             }
             is AssistantIntent.CheckFree -> {
                 val events = loadDayEvents(intent.date)
@@ -1318,8 +1390,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         getApplication<Application>().contentResolver,
                         raw.map { it.eventId },
                     )
-                    raw.filterNot { it.isHiddenExchangeTask(hideTaskCalendars, appTaskIds) }
-                        .take(30)
+                    val base = raw.filterNot { it.isHiddenExchangeTask(hideTaskCalendars, appTaskIds) }
+                    val periodFiltered = if (intent.periodStart != null && intent.periodEnd != null) {
+                        base.filter { event ->
+                            val d = Instant.ofEpochMilli(event.beginMillis).atZone(dayZone).toLocalDate()
+                            !d.isBefore(intent.periodStart) && !d.isAfter(intent.periodEnd)
+                        }
+                    } else {
+                        base
+                    }
+                    periodFiltered.take(30)
                 }
                 appendAssistant(
                     AssistantChatItem.SearchResults(nextAssistantId(), intent.query, found),

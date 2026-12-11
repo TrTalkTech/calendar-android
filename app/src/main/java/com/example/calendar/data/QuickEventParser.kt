@@ -13,9 +13,14 @@ data class ParsedQuickEvent(
     val end: LocalDateTime,
     val allDay: Boolean = false,
     val attendees: List<EventInvitee> = emptyList(),
+    val location: String = "",
+    val url: String = "",
+    val reminderMinutesBefore: List<Int> = emptyList(),
     val recognizedDate: Boolean = false,
     val recognizedTime: Boolean = false,
     val recognizedDuration: Boolean = false,
+    /** True when ≥1 attendee name matched multiple contacts and needs Clarify. */
+    val ambiguousAttendeeNames: List<String> = emptyList(),
 )
 
 /**
@@ -88,6 +93,21 @@ object QuickEventParser {
 
     private val meetingTypeWords = listOf(
         "встречу", "встреча", "митинг", "созвон", "совещание", "совещания",
+    )
+    private val urlPattern = Regex(
+        """(?iu)https?://[^\s<>"']++""",
+    )
+    private val locationCue = RuRegex.word(
+        """(?:в|на)\s+(?:офисе|офис|переговорн$w*|переговорке|метро\s+[\p{L}\p{N}\-]+|кафе\s+[\p{L}\p{N}\-]+|ресторане?\s+[\p{L}\p{N}\-]*)""",
+    )
+    private val locationAt = RuRegex.word(
+        """(?:место|локация|где)\s*[:\-]?\s*([^\d,]{2,60})""",
+    )
+    private val reminderCue = RuRegex.word(
+        """напоминан$w*\s+за\s+(\d+)\s*(?:минут(?:ы|у)?|мин\.?)|напомни\s+за\s+(\d+)\s*(?:минут(?:ы|у)?|мин\.?)|за\s+(\d+)\s*(?:минут(?:ы|у)?|мин\.?)\s+до""",
+    )
+    private val reminderHour = RuRegex.word(
+        """напоминан$w*\s+за\s+(час|часик)|напомни\s+за\s+(час|часик)|за\s+час\s+до""",
     )
 
     fun parse(
@@ -234,6 +254,32 @@ object QuickEventParser {
             }
         }
 
+        var location = ""
+        var url = ""
+        val reminders = mutableListOf<Int>()
+        urlPattern.find(working)?.let { match ->
+            url = match.value.trim()
+            working = working.replace(match.value, " ")
+        }
+        locationCue.find(working)?.let { match ->
+            location = match.value.replace(Regex("""(?iu)^(?:в|на)\s+"""), "").trim()
+            working = working.replace(match.value, " ")
+        } ?: locationAt.find(working)?.let { match ->
+            location = match.groupValues[1].trim()
+            working = working.replace(match.value, " ")
+        }
+        reminderCue.find(working)?.let { match ->
+            val mins = match.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.toIntOrNull()
+            if (mins != null) {
+                reminders += mins
+                working = working.replace(match.value, " ")
+            }
+        }
+        if (reminderHour.containsMatchIn(working)) {
+            reminders += 60
+            working = working.replace(reminderHour, " ")
+        }
+
         var durationMinutes = 60
         durationHoursPattern.find(working)?.let { match ->
             val hours = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: 1.0
@@ -335,6 +381,7 @@ object QuickEventParser {
         }
 
         val attendees = mutableListOf<EventInvitee>()
+        val ambiguous = mutableListOf<String>()
         withPerson.findAll(working).forEach { match ->
             val name = match.groupValues[1].trim()
             if (name.equals("командой", ignoreCase = true) ||
@@ -343,17 +390,22 @@ object QuickEventParser {
                 working = working.replace(match.value, " ")
                 return@forEach
             }
-            val contact = contacts.firstOrNull {
-                it.name?.contains(name, ignoreCase = true) == true ||
-                    it.email.substringBefore('@').contains(name, ignoreCase = true)
+            val hits = contacts.filter { contactMatchesName(it, name) }
+            when {
+                hits.size > 1 -> {
+                    ambiguous += name
+                    attendees += EventInvitee(email = "", name = name)
+                }
+                hits.size == 1 -> attendees += hits.first()
+                else -> attendees += EventInvitee(email = "", name = name)
             }
-            attendees += contact ?: EventInvitee(email = "", name = name)
             working = working.replace(match.value, " ")
         }
 
         working = working
             .replace(RuRegex.word("""создай|создать|добавь|добавить|назначь|назначить"""), " ")
             .replace(RuRegex.word("""встречу|встреча|митинг|созвон|совещание|совещания"""), " ")
+            .replace(RuRegex.word("""и"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', ',', '.', '!', '?', '—', '-', ':')
 
@@ -390,24 +442,29 @@ object QuickEventParser {
             start = start,
             end = end,
             attendees = attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
+            location = location,
+            url = url,
+            reminderMinutesBefore = reminders.distinct(),
             recognizedDate = recognizedDate,
             recognizedTime = recognizedTime || time != null,
             recognizedDuration = recognizedDuration,
+            ambiguousAttendeeNames = ambiguous.distinct(),
         )
     }
 
     fun toDraft(parsed: ParsedQuickEvent, calendarId: Long?): EventFormDraft =
         EventFormDraft(
             title = parsed.title,
-            location = "",
+            location = parsed.location,
             notes = "",
-            url = "",
+            url = parsed.url,
             allDay = parsed.allDay,
             start = parsed.start,
             end = parsed.end,
             calendarId = calendarId,
             // Keep name-only invitees on the confirm card; writer filters blank emails.
             attendees = parsed.attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
+            reminderMinutesBefore = parsed.reminderMinutesBefore,
         )
 
     private fun finish(
@@ -453,6 +510,18 @@ object QuickEventParser {
             recognizedTime = recognizedTime,
             recognizedDuration = recognizedDuration,
         )
+    }
+
+    private fun contactMatchesName(contact: EventInvitee, rawName: String): Boolean {
+        val name = rawName.trim()
+        if (name.isEmpty()) return false
+        if (contact.name?.contains(name, ignoreCase = true) == true) return true
+        if (contact.email.substringBefore('@').contains(name, ignoreCase = true)) return true
+        val q = name.lowercase(locale)
+        val c = contact.name?.lowercase(locale)?.substringBefore(' ').orEmpty()
+        if (q.length >= 4 && c.startsWith(q.take(4))) return true
+        if (c.length >= 4 && q.startsWith(c.take(4))) return true
+        return false
     }
 
     private fun inferYear(today: LocalDate, month: Int, day: Int): Int {

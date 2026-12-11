@@ -329,6 +329,50 @@ class AssistantSuiteTest {
     }
 
     @Test
+    fun router_batch4_searchPeriodMonthProfileFields() {
+        val search = AssistantRouter.route("Найди Демо на прошлой неделе", now) as AssistantIntent.Search
+        assertEquals("Демо", search.query)
+        // WeekFields(ru) first day for this fixture → past week starts 2026-11-22
+        assertEquals(LocalDate.of(2026, 11, 22), search.periodStart)
+        assertEquals(LocalDate.of(2026, 11, 28), search.periodEnd)
+
+        val month = AssistantRouter.route("Сводка за март", now) as AssistantIntent.SummarizeMonth
+        assertEquals(java.time.YearMonth.of(2026, 3), month.month)
+
+        assertTrue(
+            AssistantRouter.route("Переключись на профиль Work", now) is AssistantIntent.SwitchProfile,
+        )
+
+        val withPlace = QuickEventParser.parse(
+            "Демо завтра в 14 в офисе https://meet.example/x напомни за 15 минут",
+            now,
+        )!!
+        assertEquals("офисе", withPlace.location.lowercase())
+        assertTrue(withPlace.url.contains("meet.example"))
+        assertEquals(listOf(15), withPlace.reminderMinutesBefore)
+
+        val amb = QuickEventParser.parse(
+            "Созвон с Алексом завтра в 10",
+            now,
+            contacts = listOf(
+                EventInvitee(email = "a1@example.com", name = "Алекс Иванов"),
+                EventInvitee(email = "a2@example.com", name = "Алекс Петров"),
+            ),
+        )!!
+        assertTrue(amb.ambiguousAttendeeNames.isNotEmpty())
+        assertTrue(
+            AssistantRouter.route(
+                "Созвон с Алексом завтра в 10",
+                now,
+                contacts = listOf(
+                    EventInvitee(email = "a1@example.com", name = "Алекс Иванов"),
+                    EventInvitee(email = "a2@example.com", name = "Алекс Петров"),
+                ),
+            ) is AssistantIntent.Clarify,
+        )
+    }
+
+    @Test
     fun router_batch3_draftDialogueHelpers() {
         assertTrue(AssistantRouter.isDraftConfirm("ок"))
         assertTrue(AssistantRouter.isDraftConfirm("да"))

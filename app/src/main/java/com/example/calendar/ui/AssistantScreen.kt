@@ -395,6 +395,32 @@ private fun EventConfirmCard(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        if (draft.location.isNotBlank()) {
+            Text(
+                text = draft.location,
+                modifier = Modifier.padding(top = 4.dp),
+                color = MacColors.secondaryLabel,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        if (draft.url.isNotBlank()) {
+            Text(
+                text = draft.url,
+                modifier = Modifier.padding(top = 2.dp),
+                color = MacColors.secondaryLabel,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (draft.reminderMinutesBefore.isNotEmpty()) {
+            Text(
+                text = "напоминание за ${draft.reminderMinutesBefore.joinToString("/")} мин",
+                modifier = Modifier.padding(top = 2.dp),
+                color = MacColors.secondaryLabel,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         if (conflictTitles.isNotEmpty()) {
             Text(
                 text = stringResource(

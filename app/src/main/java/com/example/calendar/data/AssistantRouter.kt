@@ -3,6 +3,7 @@ package com.example.calendar.data
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.YearMonth
 import java.util.Locale
 
 enum class AssistantTaskFilter { All, Today, Tomorrow, Overdue }
@@ -11,8 +12,13 @@ sealed class AssistantIntent {
     data class CreateEvent(val draft: EventFormDraft, val parsed: ParsedQuickEvent) : AssistantIntent()
     data class SummarizeWeek(val weekOffset: Int = 0) : AssistantIntent()
     data class SummarizeDay(val date: LocalDate) : AssistantIntent()
+    data class SummarizeMonth(val month: YearMonth) : AssistantIntent()
     data class TimesheetWeek(val weekOffset: Int = 0) : AssistantIntent()
-    data class Search(val query: String) : AssistantIntent()
+    data class Search(
+        val query: String,
+        val periodStart: LocalDate? = null,
+        val periodEnd: LocalDate? = null,
+    ) : AssistantIntent()
     data class ListTasks(val filter: AssistantTaskFilter = AssistantTaskFilter.All) : AssistantIntent()
     data class CreateTask(val title: String, val date: LocalDate) : AssistantIntent()
     data class CompleteTask(val query: String) : AssistantIntent()
@@ -35,6 +41,7 @@ sealed class AssistantIntent {
     data class NavigateDay(val date: LocalDate) : AssistantIntent()
     data class WhenIs(val query: String) : AssistantIntent()
     data object NextEvent : AssistantIntent()
+    data class SwitchProfile(val query: String) : AssistantIntent()
     data class Help(val message: String) : AssistantIntent()
     data class Clarify(val message: String) : AssistantIntent()
     data class Refuse(val message: String) : AssistantIntent()
@@ -46,8 +53,22 @@ object AssistantRouter {
     private val w = RuRegex.W
 
     private val summarize = RuRegex.word(
-        """сводк$w*|итог$w*\s+недел$w*|что\s+на\s+(этой\s+|прошлой\s+|следующей\s+)?недел$w*|на\s+(этой\s+|прошлой\s+|следующей\s+)?недел$w*|регулярн$w*""",
+        """сводк$w*|итог$w*\s+недел$w*|что\s+на\s+(этой\s+|прошлой\s+|следующей\s+)?недел$w*|регулярн$w*""",
     )
+    private val summarizeMonth = RuRegex.word(
+        """сводк$w*\s+за\s+(январ$w*|феврал$w*|март$w*|апрел$w*|ма[йя]|июн$w*|июл$w*|август$w*|сентябр$w*|октябр$w*|ноябр$w*|декабр$w*)""",
+    )
+    private val switchProfile = RuRegex.word(
+        """переключи(?:сь)?\s+на\s+профиль|включи\s+профиль|профиль\s+|смени\s+профиль""",
+    )
+    private val monthNames = mapOf(
+        "январ" to 1, "феврал" to 2, "март" to 3, "апрел" to 4, "ма" to 5,
+        "июн" to 6, "июл" to 7, "август" to 8, "сентябр" to 9, "октябр" to 10,
+        "ноябр" to 11, "декабр" to 12,
+    )
+    private val searchPeriodPastWeek = RuRegex.word("""прошл$w*\s+недел$w*|на\s+прошлой\s+недел$w*""")
+    private val searchPeriodThisWeek = RuRegex.word("""этой\s+недел$w*|на\s+этой\s+недел$w*""")
+    private val searchPeriodNextWeek = RuRegex.word("""следующ$w*\s+недел$w*|на\s+следующей\s+недел$w*""")
     private val timesheet = RuRegex.word(
         """таймшит$w*|timesheet|сколько\s+часов|отч[её]т\s+по\s+час$w*|занятость\s+за\s+недел$w*|часы\s+за\s+недел$w*""",
     )
@@ -154,8 +175,22 @@ object AssistantRouter {
             timesheet.containsMatchIn(trimmed) -> {
                 return AssistantIntent.TimesheetWeek(weekOffset = weekOffsetOf(trimmed))
             }
+            summarizeMonth.containsMatchIn(trimmed) -> {
+                return parseSummarizeMonth(trimmed, today)
+            }
             summarize.containsMatchIn(trimmed) -> {
                 return AssistantIntent.SummarizeWeek(weekOffset = weekOffsetOf(trimmed))
+            }
+            switchProfile.containsMatchIn(trimmed) -> {
+                val q = trimmed
+                    .replace(switchProfile, " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim(' ', '«', '»', '"')
+                return if (q.isBlank()) {
+                    AssistantIntent.Clarify("Укажите профиль: «переключись на профиль Work».")
+                } else {
+                    AssistantIntent.SwitchProfile(q)
+                }
             }
             agendaCue.containsMatchIn(trimmed) && relativeDayWord.containsMatchIn(trimmed) &&
                 !summarize.containsMatchIn(trimmed) -> {
@@ -221,22 +256,34 @@ object AssistantRouter {
                 return parseImplicitTask(trimmed, now)
             }
             search.containsMatchIn(trimmed) -> {
-                val query = trimmed
-                    .replace(search, " ")
-                    .replace(RuRegex.word("""встречу|встречи|событие|события"""), " ")
-                    .replace(Regex("""\s+"""), " ")
-                    .trim(' ', '«', '»', '"', ':')
-                return if (query.isBlank()) {
-                    AssistantIntent.Help("Что искать? Например: «найди бюджет» или «найди Иванова».")
-                } else {
-                    AssistantIntent.Search(query)
-                }
+                return parseSearch(trimmed, today)
             }
         }
 
         val parsed = QuickEventParser.parse(trimmed, now, contacts)
         if (parsed != null && (parsed.recognizedDate || parsed.recognizedTime || looksLikeEvent(lower))) {
-            return AssistantIntent.CreateEvent(QuickEventParser.toDraft(parsed, calendarId), parsed)
+            if (parsed.ambiguousAttendeeNames.isNotEmpty()) {
+                val names = parsed.ambiguousAttendeeNames.joinToString(", ")
+                return AssistantIntent.Clarify(
+                    "Несколько контактов для «$names». Уточните полное имя или email.",
+                )
+            }
+            var draft = QuickEventParser.toDraft(parsed, calendarId)
+            val calHint = Regex(
+                """(?iu)(?<!$w)в\s+([A-Za-zА-Яа-яЁё][\p{L}\p{N}_.\-]{1,40})(?!$w)""",
+            ).findAll(trimmed).map { it.groupValues[1] }.firstOrNull { hint ->
+                val h = hint.lowercase(locale)
+                val blocked = listOf(
+                    "офисе", "офис", "метро", "кафе", "переговор", "ресторан",
+                    "понедельник", "вторник", "сред", "четверг", "пятниц", "суббот", "воскресень",
+                    "полдень",
+                )
+                blocked.none { h.startsWith(it) }
+            }
+            if (calHint != null) {
+                draft = draft.copy(notes = "cal:$calHint")
+            }
+            return AssistantIntent.CreateEvent(draft, parsed)
         }
 
         return AssistantIntent.Help(
@@ -380,6 +427,71 @@ object AssistantRouter {
         weekPast.containsMatchIn(text) -> -1
         weekNext.containsMatchIn(text) -> 1
         else -> 0
+    }
+
+    private fun parseSummarizeMonth(trimmed: String, today: LocalDate): AssistantIntent {
+        val lower = trimmed.lowercase(locale)
+        var year = today.year
+        Regex("""(?iu)(20\d{2})""").find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+            year = it
+        }
+        val ordered = monthNames.entries.sortedByDescending { it.key.length }
+        for ((prefix, month) in ordered) {
+            if (prefix == "ма") {
+                if (Regex("""(?iu)ма[йя](?!\p{L})""").containsMatchIn(lower)) {
+                    return AssistantIntent.SummarizeMonth(YearMonth.of(year, month))
+                }
+                continue
+            }
+            if (lower.contains(prefix)) {
+                return AssistantIntent.SummarizeMonth(YearMonth.of(year, month))
+            }
+        }
+        return AssistantIntent.Clarify("Укажите месяц: «сводка за март».")
+    }
+
+    private fun parseSearch(trimmed: String, today: LocalDate): AssistantIntent {
+        var periodStart: LocalDate? = null
+        var periodEnd: LocalDate? = null
+        val weekFields = java.time.temporal.WeekFields.of(Locale.forLanguageTag("ru"))
+        val thisWeekStart = today.with(weekFields.dayOfWeek(), 1)
+        when {
+            searchPeriodPastWeek.containsMatchIn(trimmed) -> {
+                periodStart = thisWeekStart.minusWeeks(1)
+                periodEnd = periodStart.plusDays(6)
+            }
+            searchPeriodNextWeek.containsMatchIn(trimmed) -> {
+                periodStart = thisWeekStart.plusWeeks(1)
+                periodEnd = periodStart.plusDays(6)
+            }
+            searchPeriodThisWeek.containsMatchIn(trimmed) -> {
+                periodStart = thisWeekStart
+                periodEnd = thisWeekStart.plusDays(6)
+            }
+            else -> {
+                val day = AssistantQueryParse.extractDate(trimmed, today)
+                if (day.recognized) {
+                    periodStart = day.date
+                    periodEnd = day.date
+                }
+            }
+        }
+        var query = trimmed
+            .replace(search, " ")
+            .replace(RuRegex.word("""встречу|встречи|событие|события"""), " ")
+            .replace(searchPeriodPastWeek, " ")
+            .replace(searchPeriodNextWeek, " ")
+            .replace(searchPeriodThisWeek, " ")
+            .replace(RuRegex.word("""сегодня|завтра|послезавтра|вчера"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '«', '»', '"', ':')
+        // Strip weekdays / named dates left in query
+        query = AssistantQueryParse.stripDateTimeCrumbs(query)
+        return if (query.isBlank()) {
+            AssistantIntent.Help("Что искать? Например: «найди бюджет» или «найди Иванова».")
+        } else {
+            AssistantIntent.Search(query, periodStart, periodEnd)
+        }
     }
 
     private fun extractAgendaDayWord(text: String): String? =
