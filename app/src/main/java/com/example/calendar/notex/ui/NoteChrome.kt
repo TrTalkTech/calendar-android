@@ -1,6 +1,6 @@
 package com.example.calendar.notex.ui
 
-// FORK of NoteX app.notex (branch cursor/notex-task-ux-67b7, 2026-12-11).
+// FORK of NoteX app.notex (HEAD b68a7a7 checkbox-task-cards, 2026-12-13).
 // Embedded in Calendar for the tasks UX, vault, S3, and archive export.
 
 
@@ -69,6 +69,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import com.example.calendar.notex.notes.NoteDoc
 import com.example.calendar.notex.notes.NoteLineKind
 import com.example.calendar.notex.notes.NoteMarkup
@@ -88,6 +92,12 @@ internal const val NOTE_NOTICE_TAG = "Подсказка"
 internal const val NOTE_CHECK_OPEN = "Пункт не выполнен"
 internal const val NOTE_CHECK_DONE = "Пункт выполнен"
 internal const val NOTE_NOTICE_MS = 2500L
+
+/** Same timestamp line as the note editor heading (creation / last update). */
+internal fun noteHeadingDate(millis: Long): String {
+    val zoned = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+    return DateTimeFormatter.ofPattern("d MMMM yyyy, HH:mm", Locale("ru")).format(zoned)
+}
 
 @Composable
 internal fun NoteTopBar(

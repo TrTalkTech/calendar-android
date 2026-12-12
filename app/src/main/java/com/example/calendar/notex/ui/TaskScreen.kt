@@ -2,12 +2,14 @@
 
 package com.example.calendar.notex.ui
 
-// FORK of NoteX app.notex (branch cursor/notex-task-ux-67b7, 2026-12-11).
+// FORK of NoteX app.notex (HEAD b68a7a7 checkbox-task-cards, 2026-12-13).
 // Embedded in Calendar for the tasks UX, vault, S3, and archive export.
 
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +20,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -69,9 +75,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -83,6 +92,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.calendar.notex.NoteViewModel
 import com.example.calendar.notex.data.Note
 import com.example.calendar.notex.data.NoteKinds
@@ -91,6 +101,7 @@ import com.example.calendar.notex.notes.NoteMarkup
 import com.example.calendar.notex.notes.TaskChip
 import com.example.calendar.notex.notes.TaskListGrouping
 import com.example.calendar.notex.notes.TaskMeta
+import com.example.calendar.notex.notes.TaskSection
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.UUID
@@ -436,7 +447,7 @@ private fun KanbanPane(
             sections = if (columnTasks.isEmpty()) {
                 emptyList()
             } else {
-                listOf(com.example.calendar.notex.notes.TaskSection(TaskMeta.label(tabs[selected]), columnTasks))
+                listOf(TaskSection(TaskMeta.label(tabs[selected]), columnTasks))
             },
             emptyHint = if (!showCompleted && tabs[selected] == TaskMeta.DONE) {
                 "Выполненные скрыты. Откройте меню «Ещё»."
@@ -456,7 +467,7 @@ private fun KanbanPane(
 
 @Composable
 private fun DueDateTaskList(
-    sections: List<com.example.calendar.notex.notes.TaskSection>,
+    sections: List<TaskSection>,
     emptyHint: String,
     today: LocalDate,
     colors: androidx.compose.material3.ColorScheme,
@@ -466,9 +477,16 @@ private fun DueDateTaskList(
     onOpen: (String) -> Unit,
     onTrash: (String) -> Unit,
 ) {
+    val edgeH = if (hideSectionTitles) 20.dp else 16.dp
+    val edgeTop = if (hideSectionTitles) 12.dp else 0.dp
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomPad),
+        contentPadding = PaddingValues(
+            start = edgeH,
+            end = edgeH,
+            top = edgeTop,
+            bottom = bottomPad,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (sections.isEmpty()) {
@@ -576,14 +594,20 @@ internal fun TaskScreen(model: NoteViewModel, id: String, onBack: () -> Unit) {
     var draft by remember { mutableStateOf("") }
     var ready by remember { mutableStateOf(isNew) }
     var showDate by remember { mutableStateOf(false) }
-    var tagsFocused by remember { mutableStateOf(false) }
     val titleFocus = remember { FocusRequester() }
     val ime = rememberNoteIme()
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val showMeta = TaskImeLayout.showMetaChrome(ime.isOpen, tagsFocused)
-    val showTags = TaskImeLayout.showTagsFooter(ime.isOpen, tagsFocused)
+    val colors = MaterialTheme.colorScheme
+    val taskMoment = task?.updatedAt ?: remember(stableId) { System.currentTimeMillis() }
+    val titleStyle = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        color = colors.onSurface,
+    )
     LaunchedEffect(stableId) { model.ensureTask(stableId) }
     LaunchedEffect(isNew, ready) {
         if (isNew && ready) {
@@ -624,9 +648,14 @@ internal fun TaskScreen(model: NoteViewModel, id: String, onBack: () -> Unit) {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 topContent = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TabTitleBar(title = "Задача", leading = {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, end = 0.dp, top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             NoteCircleButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onClick = onBack)
-                        }) {
+                            Spacer(Modifier.weight(1f))
                             NoteCircleButton(
                                 Icons.Filled.Check,
                                 "Готово",
@@ -640,67 +669,52 @@ internal fun TaskScreen(model: NoteViewModel, id: String, onBack: () -> Unit) {
                                 },
                             )
                         }
-                        OutlinedTextField(
+                        BasicTextField(
                             value = titleField,
                             onValueChange = { titleField = it },
-                            modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
-                            label = { Text("Название") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        )
-                        if (showMeta) {
-                            Text("Статус", fontWeight = FontWeight.SemiBold)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                listOf(TaskMeta.OPEN, TaskMeta.DOING, TaskMeta.DONE).forEach { key ->
-                                    ChoiceChip(TaskMeta.label(key), status == key) { status = key }
-                                }
-                            }
-                            Text("Срок", fontWeight = FontWeight.SemiBold)
-                            TaskDueChip(
-                                due = due,
-                                onPick = { showDate = true },
-                                onClear = { due = "" },
-                            )
-                        }
-                        Spacer(Modifier.size(4.dp))
-                    }
-                },
-                bottomContent = {
-                    if (showTags) {
-                        Column(
-                            Modifier.padding(top = 12.dp, bottom = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("Теги", fontWeight = FontWeight.SemiBold)
-                            if (tags.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    tags.forEach { tag ->
-                                        ChoiceChip(tag, true) { tags = tags.filterNot { it == tag } }
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .focusRequester(titleFocus),
+                            textStyle = titleStyle,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Next,
+                            ),
+                            cursorBrush = SolidColor(colors.onSurface),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (titleField.text.isEmpty()) {
+                                        Text("Заголовок", style = titleStyle, color = colors.onSurfaceVariant)
                                     }
+                                    inner()
                                 }
-                            }
-                            OutlinedTextField(
-                                value = draft,
-                                onValueChange = { draft = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { tagsFocused = it.isFocused },
-                                label = { Text("Новый тег") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = {
-                                    val next = TaskMeta.list((tags + draft).joinToString("\n"))
-                                    if (next != tags) tags = next
-                                    draft = ""
-                                }),
-                            )
-                        }
+                            },
+                        )
+                        Text(
+                            noteHeadingDate(taskMoment),
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                        )
+                        TaskMetaCards(
+                            status = status,
+                            onStatus = { status = it },
+                            due = due,
+                            onPickDue = { showDate = true },
+                            onClearDue = { due = "" },
+                            tags = tags,
+                            onRemoveTag = { tag -> tags = tags.filterNot { it == tag } },
+                            draft = draft,
+                            onDraft = { draft = it },
+                            onAddTag = {
+                                val next = TaskMeta.list((tags + draft).joinToString("\n"))
+                                if (next != tags) tags = next
+                                draft = ""
+                            },
+                        )
+                        Spacer(Modifier.size(4.dp))
                     }
                 },
             )
@@ -716,6 +730,158 @@ internal fun TaskScreen(model: NoteViewModel, id: String, onBack: () -> Unit) {
                 due = it
                 showDate = false
             },
+        )
+    }
+}
+
+private enum class TaskMetaCard { Status, Due, Tags }
+
+/**
+ * Fixed pager/card height so status → due → tags does not jump the layout.
+ * Measured on OnePlus CPH2913 (density 3.5): status/due 518px (148dp),
+ * tags 658px (188dp) on task «встроить задачи в календарь».
+ */
+internal const val TASK_META_CARD_HEIGHT_DP = 188
+internal val TaskMetaCardFixedHeight = TASK_META_CARD_HEIGHT_DP.dp
+
+@Composable
+private fun TaskMetaCards(
+    status: String,
+    onStatus: (String) -> Unit,
+    due: String,
+    onPickDue: () -> Unit,
+    onClearDue: () -> Unit,
+    tags: List<String>,
+    onRemoveTag: (String) -> Unit,
+    draft: String,
+    onDraft: (String) -> Unit,
+    onAddTag: () -> Unit,
+) {
+    val pages = TaskMetaCard.entries
+    val pager = rememberPagerState(pageCount = { pages.size })
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Карточки задачи" },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(TaskMetaCardFixedHeight),
+            beyondViewportPageCount = 1,
+            pageSpacing = 10.dp,
+        ) { page ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .semantics {
+                        contentDescription = when (pages[page]) {
+                            TaskMetaCard.Status -> "Карточка статуса"
+                            TaskMetaCard.Due -> "Карточка срока"
+                            TaskMetaCard.Tags -> "Карточка тегов"
+                        }
+                    },
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant.copy(alpha = 0.55f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (pages[page]) {
+                        TaskMetaCard.Status -> {
+                            Text("Статус", fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(TaskMeta.OPEN, TaskMeta.DOING, TaskMeta.DONE).forEach { key ->
+                                    ChoiceChip(TaskMeta.label(key), status == key) { onStatus(key) }
+                                }
+                            }
+                        }
+                        TaskMetaCard.Due -> {
+                            Text("Срок", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Свайпните сюда, чтобы быстро поставить дату.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            TaskDueChip(due = due, onPick = onPickDue, onClear = onClearDue)
+                        }
+                        TaskMetaCard.Tags -> {
+                            Text("Теги", fontWeight = FontWeight.SemiBold)
+                            if (tags.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    tags.forEach { tag ->
+                                        ChoiceChip(tag, true) { onRemoveTag(tag) }
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = onDraft,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 40.dp, max = 44.dp),
+                                label = {
+                                    Text("Новый тег", style = MaterialTheme.typography.bodySmall)
+                                },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { onAddTag() }),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            pages.forEachIndexed { index, card ->
+                val selected = pager.currentPage == index
+                Box(
+                    Modifier
+                        .padding(horizontal = 3.dp)
+                        .size(if (selected) 8.dp else 6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.35f),
+                        )
+                        .semantics {
+                            contentDescription = when (card) {
+                                TaskMetaCard.Status -> if (selected) "Статус, выбрано" else "Статус"
+                                TaskMetaCard.Due -> if (selected) "Срок, выбрано" else "Срок"
+                                TaskMetaCard.Tags -> if (selected) "Теги, выбрано" else "Теги"
+                            }
+                        },
+                )
+            }
+        }
+        Text(
+            when (pages[pager.currentPage]) {
+                TaskMetaCard.Status -> "Статус · свайп к сроку и тегам"
+                TaskMetaCard.Due -> "Срок · свайп к статусу и тегам"
+                TaskMetaCard.Tags -> "Теги · свайп к статусу и сроку"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

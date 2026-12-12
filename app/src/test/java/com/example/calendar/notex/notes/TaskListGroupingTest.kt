@@ -1,6 +1,6 @@
 package com.example.calendar.notex.notes
 
-// FORK of NoteX app.notex (branch cursor/notex-task-ux-67b7, 2026-12-11).
+// FORK of NoteX app.notex (HEAD b68a7a7 checkbox-task-cards, 2026-12-13).
 // Embedded in Calendar for the tasks UX, vault, S3, and archive export.
 
 
@@ -89,7 +89,7 @@ class TaskListGroupingTest {
         assertEquals(TaskMeta.DONE, TaskMeta.nextStatus(TaskMeta.DOING))
         assertEquals(TaskMeta.OPEN, TaskMeta.nextStatus(TaskMeta.DONE))
         assertEquals(TaskMeta.DOING, TaskMeta.nextStatus(""))
-        assertEquals("Нужно", TaskMeta.label(TaskMeta.OPEN))
+        assertEquals("Inbox", TaskMeta.label(TaskMeta.OPEN))
         assertEquals("В работе", TaskMeta.label(TaskMeta.DOING))
         assertEquals("Готово", TaskMeta.label(TaskMeta.DONE))
         assertEquals(listOf("дом"), TaskMeta.list(TaskMeta.store(listOf(" дом ", "", "дом"))))

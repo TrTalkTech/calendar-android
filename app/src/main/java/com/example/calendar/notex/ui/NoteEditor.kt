@@ -1,6 +1,6 @@
 package com.example.calendar.notex.ui
 
-// FORK of NoteX app.notex (branch cursor/notex-task-ux-67b7, 2026-12-11).
+// FORK of NoteX app.notex (HEAD b68a7a7 checkbox-task-cards, 2026-12-13).
 // Embedded in Calendar for the tasks UX, vault, S3, and archive export.
 
 
@@ -1162,9 +1162,10 @@ private fun NoteTextBlock(
         delay(1)
         onGrabbed()
     }
-    fun emit(caret: LineCaret) {
+    fun emit(caret: LineCaret, grabFocus: Boolean = true) {
         val vis = NoteMarkup.visualOffset(caret.doc, caret.line, caret.offset)
-        if (caret.line != localGrab) localGrab = caret.line
+        // Checkbox taps must flip state without stealing focus / entering edit mode.
+        if (grabFocus && caret.line != localGrab) localGrab = caret.line
         onDoc(caret.doc, TextRange(vis))
     }
     Column(modifier) {
@@ -1206,7 +1207,7 @@ private fun NoteTextBlock(
                         val vis = NoteMarkup.visualOffset(doc, index, local)
                         onSelection(TextRange(vis), typing)
                     },
-                    onCommit = { emit(it) },
+                    onCommit = { caret, grabFocus -> emit(caret, grabFocus) },
                     onOpenHref = onOpenHref,
                     reveal = reveal,
                     imeOpen = imeOpen,
@@ -1233,7 +1234,7 @@ private fun NoteLineEditor(
     onGrabbed: () -> Unit,
     onFocusLine: () -> Unit,
     onCaret: (Int) -> Unit,
-    onCommit: (LineCaret) -> Unit,
+    onCommit: (LineCaret, grabFocus: Boolean) -> Unit,
     onOpenHref: (String) -> Unit,
     reveal: NoteRevealHost? = null,
     imeOpen: Boolean = false,
@@ -1285,7 +1286,7 @@ private fun NoteLineEditor(
                 )
                 field = TextFieldValue(painted, TextRange(caret.offset.coerceIn(0, painted.length)))
                 seenEpoch = styleEpoch
-                onCommit(caret)
+                onCommit(caret, true)
                 return@LaunchedEffect
             }
         }
@@ -1341,7 +1342,14 @@ private fun NoteLineEditor(
                 line = line,
                 onToggleCheck = {
                     val flipped = NoteMarkup.toggleCheckLine(doc, index) ?: return@NoteLineMarker
-                    onCommit(LineCaret(flipped, index, field.selection.end.coerceIn(0, flipped.lines[index].plain().length)))
+                    onCommit(
+                        LineCaret(
+                            flipped,
+                            index,
+                            field.selection.end.coerceIn(0, flipped.lines[index].plain().length),
+                        ),
+                        NoteCheckboxEditGate.shouldGrabFocusOnCommit(fromCheckboxToggle = true),
+                    )
                 },
             )
         }
@@ -1373,7 +1381,7 @@ private fun NoteLineEditor(
                     val kept = caret.doc.lines.getOrNull(index) ?: line.copy(runs = emptyList())
                     val painted = noteLineAnnotated(kept, textSp, linkColor, colors.onSurface)
                     field = TextFieldValue(painted, TextRange(before.length.coerceIn(0, painted.length)))
-                    onCommit(caret)
+                    onCommit(caret, true)
                     return@BasicTextField
                 }
                 val caret = NoteMarkup.editLineText(doc, index, incoming, typing)
@@ -1381,7 +1389,7 @@ private fun NoteLineEditor(
                     noteLineAnnotated(caret.doc.lines[caret.line], textSp, linkColor, colors.onSurface),
                     TextRange(caret.offset),
                 )
-                onCommit(caret)
+                onCommit(caret, true)
             },
             modifier = Modifier
                 .weight(1f)
@@ -1412,7 +1420,7 @@ private fun NoteLineEditor(
                     if (event.type != KeyEventType.KeyDown || event.key != Key.Backspace) return@onPreviewKeyEvent false
                     if (field.composition != null) return@onPreviewKeyEvent false
                     if (!field.selection.collapsed || field.selection.start != 0) return@onPreviewKeyEvent false
-                    onCommit(NoteMarkup.backspaceAtLineStart(doc, index))
+                    onCommit(NoteMarkup.backspaceAtLineStart(doc, index), true)
                     true
                 },
             textStyle = bodyStyle,

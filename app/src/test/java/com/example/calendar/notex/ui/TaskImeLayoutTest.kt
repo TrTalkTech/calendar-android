@@ -1,6 +1,6 @@
 package com.example.calendar.notex.ui
 
-// FORK of NoteX app.notex (branch cursor/notex-task-ux-67b7, 2026-12-11).
+// FORK of NoteX app.notex (HEAD b68a7a7 checkbox-task-cards, 2026-12-13).
 // Embedded in Calendar for the tasks UX, vault, S3, and archive export.
 
 

@@ -1,6 +1,6 @@
 package com.example.calendar.notex.ui
 
-// FORK of NoteX app.notex (branch cursor/notex-task-ux-67b7, 2026-12-11).
+// FORK of NoteX app.notex (HEAD b68a7a7 checkbox-task-cards, 2026-12-13).
 // Embedded in Calendar for the tasks UX, vault, S3, and archive export.
 
 
@@ -28,9 +28,9 @@ internal data class NoteImeState(
 }
 
 /**
- * Task editor chrome vs IME. Tags stay after the body in layout order; the footer
- * must not sit on top of the body while the keyboard is open for body/title typing.
- * Status/due stay visible in page scroll while the body IME is open (locked UX).
+ * Task editor chrome vs IME.
+ * Meta (status / due / tags) lives in swipeable cards above the body and stays
+ * available while the keyboard is open. Legacy helpers kept for existing tests.
  */
 internal object TaskImeLayout {
     fun showTagsFooter(imeOpen: Boolean, tagsFocused: Boolean): Boolean =
@@ -157,4 +157,10 @@ internal object NoteDoneGate {
     const val SEAL_MS = 450L
 
     fun allowEnterEdit(sealing: Boolean): Boolean = !sealing
+}
+
+
+/** Whether a line commit should steal focus / enter edit mode. */
+internal object NoteCheckboxEditGate {
+    fun shouldGrabFocusOnCommit(fromCheckboxToggle: Boolean): Boolean = !fromCheckboxToggle
 }
