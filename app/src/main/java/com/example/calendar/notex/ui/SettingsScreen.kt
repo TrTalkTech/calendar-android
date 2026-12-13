@@ -41,6 +41,7 @@ import com.example.calendar.notex.NoteViewModel
 import com.example.calendar.notex.sync.S3Check
 import com.example.calendar.notex.sync.S3Config
 import com.example.calendar.notex.sync.S3Mode
+import com.example.calendar.notex.sync.S3Prefs
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -81,7 +82,7 @@ fun NotexArchiveSettings(model: NoteViewModel) {
 fun NotexS3Settings(model: NoteViewModel) {
     val state by model.s3Status.collectAsState()
     var endpoint by remember { mutableStateOf(state.config.endpoint) }
-    var region by remember { mutableStateOf(state.config.region.ifBlank { "ru-msk" }) }
+    var region by remember { mutableStateOf(state.config.region.ifBlank { S3Prefs.DEFAULT_REGION }) }
     var bucket by remember { mutableStateOf(state.config.bucket) }
     var accessKey by remember { mutableStateOf(state.config.accessKey) }
     var secretKey by remember { mutableStateOf(state.config.secretKey) }
@@ -125,16 +126,16 @@ fun NotexS3Settings(model: NoteViewModel) {
             ChoiceChip("Бакет", mode == S3Mode.ARCHIVE) { mode = S3Mode.ARCHIVE }
             ChoiceChip("Папка в бакете", mode == S3Mode.VAULT_FOLDER) { mode = S3Mode.VAULT_FOLDER }
         }
-        S3Field(endpoint, { endpoint = it }, "Адрес", "http://10.0.2.2:19100")
-        S3Field(region, { region = it }, "Регион")
-        S3Field(bucket, { bucket = it }, "Бакет")
+        S3Field(endpoint, { endpoint = it }, "Адрес", S3Prefs.DEFAULT_ENDPOINT)
+        S3Field(region, { region = it }, "Регион", S3Prefs.DEFAULT_REGION)
+        S3Field(bucket, { bucket = it }, "Бакет", S3Prefs.DEFAULT_BUCKET)
         S3Field(accessKey, { accessKey = it }, "Access key")
         S3Field(secretKey, { secretKey = it }, "Secret key", secret = true)
         S3Field(
             prefix,
             { prefix = it },
             if (mode == S3Mode.VAULT_FOLDER) "Папка в бакете" else "Префикс (необязательно)",
-            "00 - Mobile",
+            S3Prefs.DEFAULT_PREFIX,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Path-style (MinIO)", modifier = Modifier.weight(1f))

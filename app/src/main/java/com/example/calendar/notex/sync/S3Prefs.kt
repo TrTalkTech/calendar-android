@@ -9,21 +9,43 @@ import android.content.Context
 class S3Prefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(): S3Config = S3Config(
-        endpoint = prefs.getString("endpoint", "").orEmpty(),
-        region = prefs.getString("region", "ru-msk").orEmpty().ifBlank { "ru-msk" },
-        bucket = prefs.getString("bucket", "").orEmpty(),
-        accessKey = prefs.getString("accessKey", "").orEmpty(),
-        secretKey = prefs.getString("secretKey", "").orEmpty(),
-        pathStyle = prefs.getBoolean("pathStyle", false),
-        prefix = prefs.getString("prefix", "").orEmpty(),
-        mode = if (prefs.getString("mode", S3Mode.ARCHIVE.name) == S3Mode.VAULT_FOLDER.name) {
-            S3Mode.VAULT_FOLDER
-        } else {
-            S3Mode.ARCHIVE
-        },
-        syncDeletions = prefs.getBoolean("syncDeletions", true),
-    )
+    /**
+     * First launch (no saved endpoint) starts on the same NAS MinIO folder NoteX uses:
+     * `http://192.168.3.29:9000` / `obsidian-oleg` / `00 - Mobile` / VAULT_FOLDER / path-style.
+     * Access/secret keys stay empty until the user enters them or prefs are seeded.
+     */
+    fun load(): S3Config {
+        val virgin = !prefs.contains("endpoint")
+        return S3Config(
+            endpoint = if (virgin) {
+                DEFAULT_ENDPOINT
+            } else {
+                prefs.getString("endpoint", "").orEmpty()
+            },
+            region = prefs.getString("region", if (virgin) DEFAULT_REGION else "ru-msk")
+                .orEmpty()
+                .ifBlank { if (virgin) DEFAULT_REGION else "ru-msk" },
+            bucket = if (virgin) {
+                DEFAULT_BUCKET
+            } else {
+                prefs.getString("bucket", "").orEmpty()
+            },
+            accessKey = prefs.getString("accessKey", "").orEmpty(),
+            secretKey = prefs.getString("secretKey", "").orEmpty(),
+            pathStyle = prefs.getBoolean("pathStyle", virgin),
+            prefix = if (virgin) {
+                DEFAULT_PREFIX
+            } else {
+                prefs.getString("prefix", "").orEmpty()
+            },
+            mode = when {
+                virgin -> S3Mode.VAULT_FOLDER
+                prefs.getString("mode", S3Mode.ARCHIVE.name) == S3Mode.VAULT_FOLDER.name -> S3Mode.VAULT_FOLDER
+                else -> S3Mode.ARCHIVE
+            },
+            syncDeletions = prefs.getBoolean("syncDeletions", true),
+        )
+    }
 
     fun save(config: S3Config) {
         prefs.edit()
@@ -63,5 +85,10 @@ class S3Prefs(context: Context) {
 
     companion object {
         const val PREFS = "notex_s3"
+        /** QNAP MinIO on LAN — same values as NoteX phone (`internal/notex-phone-install.md`). */
+        const val DEFAULT_ENDPOINT = "http://192.168.3.29:9000"
+        const val DEFAULT_REGION = "us-east-1"
+        const val DEFAULT_BUCKET = "obsidian-oleg"
+        const val DEFAULT_PREFIX = "00 - Mobile"
     }
 }
