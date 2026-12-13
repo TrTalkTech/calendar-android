@@ -41,6 +41,7 @@ import com.example.calendar.notex.NoteViewModel
 import com.example.calendar.notex.sync.S3Check
 import com.example.calendar.notex.sync.S3Config
 import com.example.calendar.notex.sync.S3Mode
+import com.example.calendar.notex.sync.S3Paths
 import com.example.calendar.notex.sync.S3Prefs
 import java.time.Instant
 import java.time.ZoneId
@@ -188,7 +189,11 @@ fun NotexS3Settings(model: NoteViewModel) {
         }
         if (mode == S3Mode.VAULT_FOLDER) {
             Text(
-                "Задачи и корзина в этой папке: Tasks/ и Trash/",
+                if (S3Paths.isTasksFolderPrefix(prefix)) {
+                    "Папка задач NoteX: markdown здесь — задачи; корзина — Trash/ внутри."
+                } else {
+                    "Задачи и корзина в этой папке: Tasks/ и Trash/"
+                },
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

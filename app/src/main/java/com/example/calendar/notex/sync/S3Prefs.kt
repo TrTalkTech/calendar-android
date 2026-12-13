@@ -10,8 +10,9 @@ class S3Prefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
-     * First launch (no saved endpoint) starts on the same NAS MinIO folder NoteX uses:
-     * `http://192.168.3.29:9000` / `obsidian-oleg` / `00 - Mobile` / VAULT_FOLDER / path-style.
+     * First launch (no saved endpoint) starts on NoteX's **tasks** folder on NAS MinIO:
+     * `http://192.168.3.29:9000` / `obsidian-oleg` / `00 - Mobile/Tasks` / VAULT_FOLDER / path-style.
+     * (Not the vault root `00 - Mobile` — that is NoteX notes+tasks.)
      * Access/secret keys stay empty until the user enters them or prefs are seeded.
      */
     fun load(): S3Config {
@@ -85,10 +86,10 @@ class S3Prefs(context: Context) {
 
     companion object {
         const val PREFS = "notex_s3"
-        /** QNAP MinIO on LAN — same values as NoteX phone (`internal/notex-phone-install.md`). */
+        /** QNAP MinIO on LAN — NoteX vault is `00 - Mobile`; Calendar syncs only its Tasks subfolder. */
         const val DEFAULT_ENDPOINT = "http://192.168.3.29:9000"
         const val DEFAULT_REGION = "us-east-1"
         const val DEFAULT_BUCKET = "obsidian-oleg"
-        const val DEFAULT_PREFIX = "00 - Mobile"
+        const val DEFAULT_PREFIX = "00 - Mobile/Tasks"
     }
 }

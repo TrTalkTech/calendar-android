@@ -21,6 +21,13 @@ class S3Sync(
     private val index = SyncIndex(File(filesDir, "sync/s3-index.tsv"))
     private var boundPrefix: String = ""
 
+    /** Prefix is NoteX `…/Tasks` — root markdown files are tasks, not notes. */
+    private fun tasksFolderAsRoot(prefix: String = boundPrefix): Boolean =
+        S3Paths.isTasksFolderPrefix(prefix)
+
+    private fun vaultRoute(relative: String, prefix: String = boundPrefix): S3Paths.VaultRoute =
+        S3Paths.route(relative, tasksFolderAsRoot = tasksFolderAsRoot(prefix))
+
     fun ping(config: S3Config): Int = store.list(config.normalizedPrefix()).count { !S3Paths.skipHidden(it.key) }
 
     fun sync(config: S3Config, payload: S3PushPayload): SyncReport {
@@ -103,7 +110,9 @@ class S3Sync(
     private fun syncVaultFolder(config: S3Config, payload: S3PushPayload): SyncReport {
         val notes = payload.notes
         val prefix = config.normalizedPrefix()
-        require(prefix.isNotEmpty()) { "Для папки Obsidian укажите путь, например 00 - Mobile" }
+        require(prefix.isNotEmpty()) {
+            "Для папки Obsidian укажите путь, например ${S3Prefs.DEFAULT_PREFIX}"
+        }
         val remote = listed(prefix).toMutableMap()
         var uploaded = 0
         var downloaded = 0
@@ -145,7 +154,7 @@ class S3Sync(
                 return@forEach
             }
             val relative = S3Paths.relativeToPrefix(obj.key, prefix).orEmpty()
-            val route = S3Paths.route(relative)
+            val route = vaultRoute(relative, prefix)
             if (route == S3Paths.VaultRoute.SKIP) {
                 handledKeys += obj.key
                 return@forEach
@@ -633,7 +642,7 @@ class S3Sync(
         dropDeletions: Boolean,
     ): Boolean {
         val got = store.get(obj.key) ?: return false
-        val route = S3Paths.route(S3Paths.relativeToPrefix(obj.key, prefix).orEmpty())
+        val route = vaultRoute(S3Paths.relativeToPrefix(obj.key, prefix).orEmpty(), prefix)
         if (route == S3Paths.VaultRoute.SKIP) return false
         val name = S3Paths.stem(S3Paths.fileName(obj.key))
         val parsed = applyRoute(
@@ -695,7 +704,7 @@ class S3Sync(
         remote: Map<String, RemoteObject>,
     ) {
         val name = S3Paths.stem(S3Paths.fileName(meta.key))
-        val route = S3Paths.route(S3Paths.relativeToPrefix(meta.key, prefix).orEmpty())
+        val route = vaultRoute(S3Paths.relativeToPrefix(meta.key, prefix).orEmpty(), prefix)
         val parsed = applyRoute(
             VaultMarkdown.noteFromMarkdown(
                 raw = bytes.toString(Charsets.UTF_8),
@@ -1021,6 +1030,31 @@ class S3Sync(
 
     private fun ensureAreaMarkers(prefix: String): Int {
         var put = 0
+        if (tasksFolderAsRoot(prefix)) {
+            // Prefix is already Tasks/: keep the folder alive + Trash/ under it.
+            val rootObjects = store.list(S3Paths.normalizePrefix(prefix))
+            val hasRoot = rootObjects.any { obj ->
+                val rel = S3Paths.relativeToPrefix(obj.key, prefix).orEmpty()
+                rel.isNotEmpty() && !rel.contains('/') && !S3Paths.skipHidden(obj.key)
+            }
+            if (!hasRoot) {
+                putBound(S3Paths.join(prefix, S3Paths.KEEP_NAME), ByteArray(0), nowMillis() / 1000)
+                put += 1
+            }
+            val trashHead = S3Paths.normalizePrefix(S3Paths.join(prefix, S3Paths.TRASH_DIR))
+            val trashPresent = store.list(trashHead).any { obj ->
+                S3Paths.relativeToPrefix(obj.key, prefix)?.startsWith("${S3Paths.TRASH_DIR}/") == true
+            }
+            if (!trashPresent) {
+                putBound(
+                    S3Paths.join(prefix, "${S3Paths.TRASH_DIR}/${S3Paths.KEEP_NAME}"),
+                    ByteArray(0),
+                    nowMillis() / 1000,
+                )
+                put += 1
+            }
+            return put
+        }
         listOf(S3Paths.TASKS_DIR, S3Paths.TRASH_DIR).forEach { folder ->
             val head = S3Paths.normalizePrefix(S3Paths.join(prefix, folder))
             val present = store.list(head).any { obj ->
@@ -1040,7 +1074,7 @@ class S3Sync(
 
     private fun sameArea(key: String, note: NoteEntity, prefix: String): Boolean {
         val rel = S3Paths.relativeToPrefix(key, prefix) ?: return false
-        val route = S3Paths.route(rel)
+        val route = vaultRoute(rel, prefix)
         return when {
             note.trashed -> route == S3Paths.VaultRoute.TRASH
             note.kind == NoteKinds.TASK -> route == S3Paths.VaultRoute.TASK
@@ -1049,12 +1083,16 @@ class S3Sync(
     }
 
     private fun areaPrefix(note: NoteEntity, prefix: String): String {
-        val folder = when {
-            note.trashed -> S3Paths.TRASH_DIR
-            note.kind == NoteKinds.TASK -> S3Paths.TASKS_DIR
+        when {
+            note.trashed -> return S3Paths.join(prefix, S3Paths.TRASH_DIR)
+            note.kind == NoteKinds.TASK -> {
+                // When prefix is already …/Tasks, write task markdown at the prefix root
+                // (same keys NoteX uses: `00 - Mobile/Tasks/<title>.md`).
+                if (tasksFolderAsRoot(prefix)) return prefix
+                return S3Paths.join(prefix, S3Paths.TASKS_DIR)
+            }
             else -> return prefix
         }
-        return S3Paths.join(prefix, folder)
     }
 
     private fun applyRoute(parsed: NoteEntity, route: S3Paths.VaultRoute): NoteEntity = when (route) {
@@ -1186,7 +1224,7 @@ class S3Sync(
 
     private fun trashedCopy(base: NoteEntity, mdKey: String, prefix: String): NoteEntity {
         val rel = S3Paths.relativeToPrefix(mdKey, prefix).orEmpty()
-        val task = S3Paths.route(rel) == S3Paths.VaultRoute.TASK || base.kind == NoteKinds.TASK
+        val task = vaultRoute(rel, prefix) == S3Paths.VaultRoute.TASK || base.kind == NoteKinds.TASK
         val at = when {
             base.trashedAt > 0L -> base.trashedAt
             base.trashed && base.updatedAt > 0L -> base.updatedAt

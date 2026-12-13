@@ -97,15 +97,30 @@ object S3Paths {
 
     fun isMarkdown(key: String): Boolean = canonicalKey(key)?.endsWith(".md", ignoreCase = true) == true
 
-    fun route(relative: String): VaultRoute {
+    /**
+     * True when the configured VAULT_FOLDER prefix is NoteX's tasks subfolder
+     * (e.g. `00 - Mobile/Tasks`), not the vault root (`00 - Mobile`).
+     */
+    fun isTasksFolderPrefix(prefix: String): Boolean {
+        val parts = canonicalSegments(prefix.trim('/')) ?: return false
+        return parts.isNotEmpty() && parts.last() == TASKS_DIR
+    }
+
+    /**
+     * @param tasksFolderAsRoot when the S3 prefix itself is the Tasks folder,
+     * markdown at the prefix root is a task (NoteX layout under 00 - Mobile/Tasks/).
+     */
+    fun route(relative: String, tasksFolderAsRoot: Boolean = false): VaultRoute {
         val parts = relative.replace('\\', '/').trim('/').split('/').filter { it.isNotEmpty() }
         if (parts.isEmpty()) return VaultRoute.SKIP
         if (parts.any { it == ATTACHMENTS_DIR || it == NOTEX_DIR }) return VaultRoute.SKIP
-        if (parts.size == 1) return VaultRoute.NOTE
+        if (parts.size == 1) {
+            return if (tasksFolderAsRoot) VaultRoute.TASK else VaultRoute.NOTE
+        }
         return when (parts.first()) {
             TASKS_DIR -> VaultRoute.TASK
             TRASH_DIR -> VaultRoute.TRASH
-            else -> VaultRoute.NOTE
+            else -> if (tasksFolderAsRoot) VaultRoute.TASK else VaultRoute.NOTE
         }
     }
 
