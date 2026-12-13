@@ -247,6 +247,7 @@
     <string name="app_settings_theme_light">Светлое</string>
     <string name="app_settings_theme_dark">Тёмное</string>
     <string name="app_settings_accent">Цвет</string>
+    <string name="app_settings_accent_black">Чёрный</string>
     <string name="app_settings_accent_red">Красный</string>
     <string name="app_settings_accent_orange">Оранжевый</string>
     <string name="app_settings_accent_yellow">Жёлтый</string>

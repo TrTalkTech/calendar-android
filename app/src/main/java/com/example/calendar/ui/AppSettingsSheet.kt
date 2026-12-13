@@ -186,7 +186,11 @@ fun AppSettingsPage(
             AppThemeMode.DARK -> NoteXThemeMode.Dark
             AppThemeMode.SYSTEM -> NoteXThemeMode.System
         }
-        NoteXTheme(mode = noteTheme, applySystemBars = false) {
+        NoteXTheme(
+            mode = noteTheme,
+            applySystemBars = false,
+            accentColor = accentColor,
+        ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

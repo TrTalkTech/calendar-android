@@ -55,6 +55,7 @@ data class MacColorPalette(
     }
 
     fun withAccent(accent: AppAccentColor, dark: Boolean): MacColorPalette {
+        if (accent.isTasksNeutral()) return this
         val color = accent.composeColor(dark)
         return copy(todayRed = color, yearAccent = color)
     }

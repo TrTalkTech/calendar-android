@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.example.calendar.data.AppAccentColor
 import com.example.calendar.notex.notes.NoteMarkup
 
 val LocalNoteTextSizeSp = compositionLocalOf { NoteMarkup.NOTE_TEXT_SIZE_DEFAULT }
@@ -86,6 +87,21 @@ private val DarkColors = darkColorScheme(
     outline = LineDark,
 )
 
+/** Calendar Settings accent → NoteX primary. BLACK keeps the ink scheme above. */
+private fun noteColorScheme(dark: Boolean, accent: AppAccentColor) =
+    if (accent.isTasksNeutral()) {
+        if (dark) DarkColors else LightColors
+    } else {
+        val tint = accent.composeColor(dark)
+        val base = if (dark) DarkColors else LightColors
+        base.copy(
+            primary = tint,
+            onPrimary = Color.White,
+            primaryContainer = tint,
+            onPrimaryContainer = Color.White,
+        )
+    }
+
 private val NoteXTypography = Typography(
     headlineLarge = TextStyle(
         fontFamily = Sans,
@@ -148,6 +164,8 @@ fun NoteXTheme(
     mode: ThemeMode = ThemeMode.System,
     /** When false, do not touch status/nav bar (Calendar embed keeps its chrome). */
     applySystemBars: Boolean = true,
+    /** Settings accent; [AppAccentColor.BLACK] keeps today's ink Tasks look. */
+    accentColor: AppAccentColor = AppAccentColor.BLACK,
     content: @Composable () -> Unit,
 ) {
     val dark = when (mode) {
@@ -166,7 +184,7 @@ fun NoteXTheme(
         }
     }
     MaterialTheme(
-        colorScheme = if (dark) DarkColors else LightColors,
+        colorScheme = noteColorScheme(dark, accentColor),
         typography = NoteXTypography,
         content = content,
     )

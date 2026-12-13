@@ -14,6 +14,15 @@ class AppAccentColorTest {
         assertEquals(AppAccentColor.RED, AppAccentColor.fromPersisted(""))
         assertEquals(AppAccentColor.RED, AppAccentColor.fromPersisted("magenta"))
         assertEquals(AppAccentColor.BLUE, AppAccentColor.fromPersisted("BLUE"))
+        assertEquals(AppAccentColor.BLACK, AppAccentColor.fromPersisted("BLACK"))
+    }
+
+    @Test
+    fun black_isTasksNeutral() {
+        assertEquals(true, AppAccentColor.BLACK.isTasksNeutral())
+        assertEquals(false, AppAccentColor.RED.isTasksNeutral())
+        assertEquals(Color(0xFF111113), AppAccentColor.BLACK.composeColor(dark = false))
+        assertEquals(Color(0xFFF4F4F5), AppAccentColor.BLACK.composeColor(dark = true))
     }
 
     @Test
@@ -28,5 +37,16 @@ class AppAccentColorTest {
         assertEquals(Color(0xFF30D158), darkGreen.todayRed)
         assertEquals(Color(0xFF30D158), darkGreen.yearAccent)
         assertEquals(MacColorPalette.Dark.accentBlue, darkGreen.accentBlue)
+    }
+
+    @Test
+    fun withAccent_blackKeepsBuiltInTodayYear() {
+        val light = MacColorPalette.Light.withAccent(AppAccentColor.BLACK, dark = false)
+        assertEquals(MacColorPalette.Light.todayRed, light.todayRed)
+        assertEquals(MacColorPalette.Light.yearAccent, light.yearAccent)
+
+        val dark = MacColorPalette.Dark.withAccent(AppAccentColor.BLACK, dark = true)
+        assertEquals(MacColorPalette.Dark.todayRed, dark.todayRed)
+        assertEquals(MacColorPalette.Dark.yearAccent, dark.yearAccent)
     }
 }

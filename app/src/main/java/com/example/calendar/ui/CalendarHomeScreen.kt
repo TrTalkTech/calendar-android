@@ -317,8 +317,12 @@ fun CalendarHomeScreen(
                         AppThemeMode.SYSTEM -> NoteXThemeMode.System
                     }
                     Box(Modifier.weight(1f).fillMaxSize()) {
-                        // NoteX ink palette: avoid Calendar Material primary blues on chips/fields/cursors.
-                        NoteXTheme(mode = noteTheme, applySystemBars = false) {
+                        // NoteX ink by default; Settings accent tints Tasks (BLACK = ink).
+                        NoteXTheme(
+                            mode = noteTheme,
+                            applySystemBars = false,
+                            accentColor = accentColor,
+                        ) {
                             CompositionLocalProvider(LocalNoteTextSizeSp provides noteTextSize) {
                                 val taskId = openTaskId
                                 if (taskId != null) {
