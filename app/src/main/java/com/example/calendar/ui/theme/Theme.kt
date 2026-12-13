@@ -28,11 +28,12 @@ fun CalendarTheme(
     }
     val palette = (if (darkTheme) MacColorPalette.Dark else MacColorPalette.Light)
         .withAccent(accentColor, darkTheme)
+    val onAccent = accentColor.onComposeColor(darkTheme)
     val colorScheme = if (darkTheme) {
         darkColorScheme(
             primary = palette.accentBlue,
-            onPrimary = Color.White,
-            primaryContainer = Color(0xFF1A2A44),
+            onPrimary = onAccent,
+            primaryContainer = palette.accentBlue.copy(alpha = 0.24f),
             onPrimaryContainer = palette.primaryLabel,
             secondary = palette.secondaryLabel,
             onSecondary = Color.White,
@@ -48,8 +49,8 @@ fun CalendarTheme(
     } else {
         lightColorScheme(
             primary = palette.accentBlue,
-            onPrimary = Color.White,
-            primaryContainer = Color(0xFFE8F1FF),
+            onPrimary = onAccent,
+            primaryContainer = palette.accentBlue.copy(alpha = 0.12f),
             onPrimaryContainer = palette.primaryLabel,
             secondary = palette.secondaryLabel,
             onSecondary = Color.White,

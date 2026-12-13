@@ -87,20 +87,14 @@ private val DarkColors = darkColorScheme(
     outline = LineDark,
 )
 
-/** Calendar Settings accent → NoteX primary. BLACK keeps the ink scheme above. */
+/** Calendar Settings accent → NoteX primary (including BLACK as a real accent). */
 private fun noteColorScheme(dark: Boolean, accent: AppAccentColor) =
-    if (accent.isTasksNeutral()) {
-        if (dark) DarkColors else LightColors
-    } else {
-        val tint = accent.composeColor(dark)
-        val base = if (dark) DarkColors else LightColors
-        base.copy(
-            primary = tint,
-            onPrimary = Color.White,
-            primaryContainer = tint,
-            onPrimaryContainer = Color.White,
-        )
-    }
+    (if (dark) DarkColors else LightColors).copy(
+        primary = accent.composeColor(dark),
+        onPrimary = accent.onComposeColor(dark),
+        primaryContainer = accent.composeColor(dark),
+        onPrimaryContainer = accent.onComposeColor(dark),
+    )
 
 private val NoteXTypography = Typography(
     headlineLarge = TextStyle(
@@ -164,7 +158,7 @@ fun NoteXTheme(
     mode: ThemeMode = ThemeMode.System,
     /** When false, do not touch status/nav bar (Calendar embed keeps its chrome). */
     applySystemBars: Boolean = true,
-    /** Settings accent; [AppAccentColor.BLACK] keeps today's ink Tasks look. */
+    /** Settings accent shared with Calendar chrome (BLACK is a real accent). */
     accentColor: AppAccentColor = AppAccentColor.BLACK,
     content: @Composable () -> Unit,
 ) {

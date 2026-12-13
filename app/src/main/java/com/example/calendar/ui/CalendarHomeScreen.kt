@@ -317,7 +317,7 @@ fun CalendarHomeScreen(
                         AppThemeMode.SYSTEM -> NoteXThemeMode.System
                     }
                     Box(Modifier.weight(1f).fillMaxSize()) {
-                        // NoteX ink by default; Settings accent tints Tasks (BLACK = ink).
+                        // Same Settings accent as Calendar chrome (including BLACK).
                         NoteXTheme(
                             mode = noteTheme,
                             applySystemBars = false,

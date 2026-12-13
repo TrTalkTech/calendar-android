@@ -12,7 +12,7 @@ enum class AppThemeMode {
 }
 
 enum class AppAccentColor {
-    /** Neutral: Tasks keep NoteX ink; calendar keeps built-in today/year red. */
+    /** Real accent: ink black (light) / near-white (dark) for Calendar + Tasks chrome. */
     BLACK,
     RED,
     ORANGE,
@@ -22,9 +22,6 @@ enum class AppAccentColor {
     PURPLE,
     ;
 
-    /** True when Tasks should keep the current ink chrome (no accent tint). */
-    fun isTasksNeutral(): Boolean = this == BLACK
-
     fun composeColor(dark: Boolean): Color = when (this) {
         BLACK -> if (dark) Color(0xFFF4F4F5) else Color(0xFF111113)
         RED -> if (dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
@@ -33,6 +30,12 @@ enum class AppAccentColor {
         GREEN -> if (dark) Color(0xFF30D158) else Color(0xFF34C759)
         BLUE -> if (dark) Color(0xFF0A84FF) else Color(0xFF007AFF)
         PURPLE -> if (dark) Color(0xFFBF5AF2) else Color(0xFFAF52DE)
+    }
+
+    /** Contrasting ink on [composeColor] fills (chips, FAB, selected chrome). */
+    fun onComposeColor(dark: Boolean): Color = when (this) {
+        BLACK -> if (dark) Color(0xFF111113) else Color.White
+        else -> Color.White
     }
 
     fun argb(): Int = when (this) {
