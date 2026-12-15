@@ -18,6 +18,9 @@ import com.example.calendar.data.AccountSlots
 import com.example.calendar.data.AccountSlotsPreferences
 import com.example.calendar.data.AccountSlotsState
 import com.example.calendar.data.AppTaskMarker
+import com.example.calendar.data.AssistantIntent
+import com.example.calendar.data.AssistantReports
+import com.example.calendar.data.AssistantRouter
 import com.example.calendar.data.CalendarBootstrapPreferences
 import com.example.calendar.data.CalendarDayEventsQuery
 import com.example.calendar.data.CalendarEvent
@@ -25,13 +28,17 @@ import com.example.calendar.data.CalendarEventWriter
 import com.example.calendar.data.CalendarProviderWarmup
 import com.example.calendar.data.CalendarRepository
 import com.example.calendar.data.CalendarTask
-import com.example.calendar.data.CalendarTaskRepository
+import com.example.calendar.notex.NoteViewModel
+import com.example.calendar.notex.data.isTask
+import com.example.calendar.notex.notes.TaskMeta
 import com.example.calendar.data.ContactBirthdaysRepository
 import com.example.calendar.data.CancelledEventsPreferences
+import com.example.calendar.data.EventFormDraft
 import com.example.calendar.data.ProductionCalendarPreferences
 import com.example.calendar.data.ProductionCalendarRepository
 import com.example.calendar.data.ProductionDay
 import com.example.calendar.data.VisibleCalendarsPreferences
+import com.example.calendar.data.WeekSummaryDay
 import com.example.calendar.data.WritableCalendar
 import com.example.calendar.data.filterIdsForEventLists
 import com.example.calendar.data.isHiddenExchangeTask
@@ -52,8 +59,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.WeekFields
+import java.util.Locale
+import java.util.UUID
 
 enum class CalendarMode {
     Year,
@@ -74,7 +85,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val cancelledEventsPreferences = CancelledEventsPreferences(application)
     private val bootstrapPreferences = CalendarBootstrapPreferences(application)
     private val eventWriter = CalendarEventWriter(application.contentResolver)
-    private val taskRepository = CalendarTaskRepository(application.contentResolver, eventWriter)
     private val contactBirthdays = ContactBirthdaysRepository(
         application.contentResolver,
         application.applicationContext,
@@ -136,14 +146,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val _deviceCalendarsLoadFailed = MutableStateFlow(false)
     val deviceCalendarsLoadFailed: StateFlow<Boolean> = _deviceCalendarsLoadFailed.asStateFlow()
 
-    private val _tasks = MutableStateFlow<List<CalendarTask>>(emptyList())
-    val tasks: StateFlow<List<CalendarTask>> = _tasks.asStateFlow()
+    private var notesModel: NoteViewModel? = null
 
-    private val _tasksLoading = MutableStateFlow(false)
-    val tasksLoading: StateFlow<Boolean> = _tasksLoading.asStateFlow()
+    private val _assistantMessages = MutableStateFlow<List<AssistantChatItem>>(emptyList())
+    val assistantMessages: StateFlow<List<AssistantChatItem>> = _assistantMessages.asStateFlow()
 
-    private val _isRefreshingTasks = MutableStateFlow(false)
-    val isRefreshingTasks: StateFlow<Boolean> = _isRefreshingTasks.asStateFlow()
+    private val _assistantBusy = MutableStateFlow(false)
+    val assistantBusy: StateFlow<Boolean> = _assistantBusy.asStateFlow()
+
+    private var assistantMessageSeq = 0L
+    private val confirmingAssistantEventIds = mutableSetOf<Long>()
 
     private var eventsLoadGeneration = 0
     private var pinnedEventsForDay: List<CalendarEvent> = emptyList()
@@ -286,9 +298,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         _accountSlots.value = slots
         dualWriteVisibleFilter(slots, source)
     }
-
-    private fun activeTaskCalendars(calendars: List<WritableCalendar>): List<WritableCalendar> =
-        AccountSlots.taskCalendarsForActive(_accountSlots.value, calendars)
 
     private suspend fun resolveVisibleFilter(): Set<Long>? = withContext(Dispatchers.IO) {
         val calendars = runCatching { loadDeviceCalendarsFromProvider() }.getOrElse { emptyList() }
@@ -494,7 +503,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         if (selectedWasToday) {
             openMonthAt(now)
         }
-        loadTasks()
     }
 
     fun openMonthAt(date: LocalDate) {
@@ -729,98 +737,315 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         _accountSlots.value = normalized
         dualWriteVisibleFilter(normalized, calendars)
         loadEventsForSelectedDay()
-        viewModelScope.launch { reloadTasks(showLoading = false) }
         CalendarWidgets.refreshAll(getApplication())
     }
 
-    fun loadTasks() {
-        viewModelScope.launch {
-            reloadTasks(showLoading = true)
+    fun bindNotes(model: NoteViewModel) {
+        notesModel = model
+    }
+
+    private suspend fun assistantTaskCards(): List<CalendarTask> {
+        val model = notesModel ?: return emptyList()
+        return model.tasksSnapshot().mapNotNull { note ->
+            if (!note.isTask() || note.trashed) return@mapNotNull null
+            val due = TaskMeta.normalizeDue(note.due).takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) }
+            CalendarTask(
+                eventId = 0L,
+                calendarId = 0L,
+                title = note.title.ifBlank { "Задача" },
+                date = due,
+                done = note.status == TaskMeta.DONE,
+            )
         }
     }
 
-    fun reloadTasksAfterCalendarWrite() {
+    fun submitAssistant(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _assistantBusy.value) return
         viewModelScope.launch {
-            val taskIds = activeTaskCalendars(_deviceCalendars.value).map { it.id }.toSet()
-            val accounts = withContext(Dispatchers.IO) {
-                runCatching {
-                    CalendarProviderWarmup.requestSyncForCalendarIds(
-                        getApplication(),
-                        taskIds.ifEmpty { null },
-                    )
-                }.getOrDefault(emptyList())
-            }
-            CalendarProviderWarmup.awaitCalendarSync(accounts)
-            reloadTasks(showLoading = false)
-        }
-    }
-
-    fun refreshTasks() {
-        if (_isRefreshingTasks.value) return
-        viewModelScope.launch {
-            _isRefreshingTasks.value = true
+            appendAssistant(AssistantChatItem.User(nextAssistantId(), trimmed))
+            _assistantBusy.value = true
             try {
-                val taskIds = activeTaskCalendars(_deviceCalendars.value).map { it.id }.toSet()
-                val accounts = withContext(Dispatchers.IO) {
-                    runCatching {
-                        CalendarProviderWarmup.requestSyncForCalendarIds(
-                            getApplication(),
-                            taskIds.ifEmpty { null },
-                        )
-                    }.getOrDefault(emptyList())
-                }
-                CalendarProviderWarmup.awaitCalendarSync(accounts)
-                reloadTasks(showLoading = false)
-            } catch (_: Exception) {
-                runCatching { reloadTasks(showLoading = false) }
+                val calendarId = _accountSlots.value.active().defaultEventCalendarId
+                val intent = AssistantRouter.route(
+                    text = trimmed,
+                    now = LocalDateTime.now(dayZone),
+                    calendarId = calendarId,
+                )
+                handleAssistantIntent(intent)
+            } catch (e: Throwable) {
+                Log.e(TAG, "assistant failed", e)
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Не удалось выполнить запрос. Попробуйте ещё раз.",
+                    ),
+                )
             } finally {
-                _isRefreshingTasks.value = false
+                _assistantBusy.value = false
             }
         }
     }
 
-    private suspend fun reloadTasks(showLoading: Boolean) {
-        if (showLoading) _tasksLoading.value = true
-        try {
-            val calendars = runCatching { loadDeviceCalendarsFromProvider() }.getOrElse { _deviceCalendars.value }
-            applyLoadedCalendars(calendars)
-            val source = calendars.ifEmpty { _deviceCalendars.value }
-            val loaded = withContext(Dispatchers.IO) {
-                taskRepository.queryTasks(activeTaskCalendars(source))
-            }
-            _tasks.value = loaded
-        } catch (e: Exception) {
-            Log.e(TAG, "reloadTasks failed", e)
-        } finally {
-            if (showLoading) _tasksLoading.value = false
+    fun confirmAssistantEvent(item: AssistantChatItem.EventConfirm): Boolean {
+        val latest = _assistantMessages.value
+            .filterIsInstance<AssistantChatItem.EventConfirm>()
+            .firstOrNull { it.id == item.id }
+            ?: return false
+        if (latest.confirmed || item.id in confirmingAssistantEventIds) return true
+        val calendarId = latest.draft.calendarId
+            ?: _accountSlots.value.active().defaultEventCalendarId
+        if (calendarId == null) {
+            appendAssistant(
+                AssistantChatItem.Text(
+                    nextAssistantId(),
+                    "Нет календаря для записи. Выберите календарь событий в профиле.",
+                ),
+            )
+            return false
         }
-    }
-
-    fun setTaskDone(task: CalendarTask, done: Boolean) {
-        viewModelScope.launch {
-            val updated = _tasks.value.map { current ->
-                if (current.eventId == task.eventId) current.copy(done = done) else current
-            }
-            _tasks.value = updated
-            val ok = withContext(Dispatchers.IO) { taskRepository.setTaskDone(task.eventId, done) }
-            if (!ok) {
-                _tasks.value = _tasks.value.map { current ->
-                    if (current.eventId == task.eventId) current.copy(done = task.done) else current
-                }
+        confirmingAssistantEventIds += item.id
+        // Lock double-tap before the insert finishes.
+        _assistantMessages.value = _assistantMessages.value.map { current ->
+            if (current is AssistantChatItem.EventConfirm && current.id == item.id) {
+                current.copy(confirmed = true)
             } else {
-                reloadTasks(showLoading = false)
+                current
+            }
+        }
+        viewModelScope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) {
+                    eventWriter.insertEvent(
+                        calendarId = calendarId,
+                        title = latest.draft.title,
+                        location = latest.draft.location.ifBlank { null },
+                        description = latest.draft.notes.ifBlank { null },
+                        url = latest.draft.url.ifBlank { null },
+                        allDay = latest.draft.allDay,
+                        start = latest.draft.start,
+                        end = latest.draft.end,
+                        zone = dayZone,
+                        attendees = latest.draft.attendees.filter { it.email.isNotBlank() },
+                        reminderMinutesBefore = latest.draft.reminderMinutesBefore,
+                    )
+                }
+                if (uri != null) {
+                    selectDate(latest.draft.start.toLocalDate())
+                    loadEventsForSelectedDay()
+                    CalendarWidgets.refreshAll(getApplication())
+                } else {
+                    _assistantMessages.value = _assistantMessages.value.map { current ->
+                        if (current is AssistantChatItem.EventConfirm && current.id == item.id) {
+                            current.copy(confirmed = false)
+                        } else {
+                            current
+                        }
+                    }
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Не удалось добавить встречу."),
+                    )
+                }
+            } finally {
+                confirmingAssistantEventIds -= item.id
+            }
+        }
+        return true
+    }
+
+    private suspend fun handleAssistantIntent(intent: AssistantIntent) {
+        when (intent) {
+            is AssistantIntent.Help -> {
+                appendAssistant(AssistantChatItem.Text(nextAssistantId(), intent.message))
+            }
+            is AssistantIntent.Clarify, is AssistantIntent.Refuse -> {
+                val message = when (intent) {
+                    is AssistantIntent.Clarify -> intent.message
+                    is AssistantIntent.Refuse -> intent.message
+                    else -> ""
+                }
+                appendAssistant(AssistantChatItem.Text(nextAssistantId(), message))
+            }
+            is AssistantIntent.CreateEvent -> {
+                appendAssistant(
+                    AssistantChatItem.EventConfirm(nextAssistantId(), intent.draft),
+                )
+            }
+            is AssistantIntent.SummarizeDay -> {
+                val events = loadDayEvents(intent.date)
+                val report = AssistantReports.weekSummary(events, intent.date, dayZone).let { full ->
+                    full.copy(
+                        weekEnd = intent.date,
+                        days = full.days.filter { it.date == intent.date }.ifEmpty {
+                            listOf(WeekSummaryDay(intent.date, emptyList()))
+                        },
+                    )
+                }
+                appendAssistant(AssistantChatItem.WeekSummary(nextAssistantId(), report))
+            }
+            AssistantIntent.SummarizeWeek, AssistantIntent.TimesheetWeek -> {
+                val weekStart = currentWeekStart()
+                val events = loadWeekEvents(weekStart)
+                if (intent is AssistantIntent.SummarizeWeek) {
+                    appendAssistant(
+                        AssistantChatItem.WeekSummary(
+                            nextAssistantId(),
+                            AssistantReports.weekSummary(events, weekStart, dayZone),
+                        ),
+                    )
+                } else {
+                    appendAssistant(
+                        AssistantChatItem.Timesheet(
+                            nextAssistantId(),
+                            AssistantReports.timesheet(events, weekStart, dayZone),
+                        ),
+                    )
+                }
+            }
+            is AssistantIntent.Search -> {
+                val found = withContext(Dispatchers.IO) {
+                    val filter = eventListFilter(_visibleCalendarsFilter.value)
+                    val hideTaskCalendars = AccountSlots.exchangeTaskWriteCalendarIds(
+                        _accountSlots.value,
+                        _deviceCalendars.value,
+                    )
+                    val raw = repository.searchEventsAround(
+                        query = intent.query,
+                        visibleCalendarIds = filter,
+                        zone = dayZone,
+                        today = LocalDate.now(dayZone),
+                    )
+                    val appTaskIds = AppTaskMarker.markedEventIds(
+                        getApplication<Application>().contentResolver,
+                        raw.map { it.eventId },
+                    )
+                    raw.filterNot { it.isHiddenExchangeTask(hideTaskCalendars, appTaskIds) }
+                        .take(30)
+                }
+                appendAssistant(
+                    AssistantChatItem.SearchResults(nextAssistantId(), intent.query, found),
+                )
+            }
+            AssistantIntent.ListTasks -> {
+                val model = notesModel
+                if (model == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Задачи ещё не готовы."),
+                    )
+                    return
+                }
+                appendAssistant(
+                    AssistantChatItem.TaskResults(
+                        nextAssistantId(),
+                        assistantTaskCards(),
+                        LocalDate.now(dayZone),
+                    ),
+                )
+            }
+            is AssistantIntent.CreateTask -> {
+                val model = notesModel
+                if (model == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Задачи ещё не готовы."),
+                    )
+                    return
+                }
+                model.saveTaskAwait(
+                    id = UUID.randomUUID().toString(),
+                    title = intent.title,
+                    body = "",
+                    status = TaskMeta.OPEN,
+                    due = intent.date.toString(),
+                    tags = emptyList(),
+                )
+                appendAssistant(
+                    AssistantChatItem.Text(
+                        nextAssistantId(),
+                        "Задача «${intent.title}» добавлена на ${intent.date}.",
+                    ),
+                )
+            }
+            is AssistantIntent.CompleteTask -> {
+                val model = notesModel
+                if (model == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(nextAssistantId(), "Задачи ещё не готовы."),
+                    )
+                    return
+                }
+                val match = model.tasksSnapshot().firstOrNull { note ->
+                    note.isTask() &&
+                        !note.trashed &&
+                        note.status != TaskMeta.DONE &&
+                        note.title.contains(intent.query, ignoreCase = true)
+                }
+                if (match == null) {
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Не нашёл открытую задачу «${intent.query}».",
+                        ),
+                    )
+                } else {
+                    model.saveTaskAwait(
+                        id = match.id,
+                        title = match.title,
+                        body = match.body,
+                        status = TaskMeta.DONE,
+                        due = match.due,
+                        tags = TaskMeta.list(match.tags),
+                    )
+                    appendAssistant(
+                        AssistantChatItem.Text(
+                            nextAssistantId(),
+                            "Готово: «${match.title}» отмечена выполненной.",
+                        ),
+                    )
+                }
             }
         }
     }
 
-    fun deleteTask(task: CalendarTask) {
-        viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { taskRepository.deleteTask(task.eventId) }
-            if (ok) {
-                _tasks.value = _tasks.value.filterNot { it.eventId == task.eventId }
-                reloadTasks(showLoading = false)
-            }
+    private suspend fun loadDayEvents(day: LocalDate): List<CalendarEvent> =
+        withContext(Dispatchers.IO) {
+            val filter = eventListFilter(_visibleCalendarsFilter.value)
+            val hideTaskCalendars = AccountSlots.exchangeTaskWriteCalendarIds(
+                _accountSlots.value,
+                _deviceCalendars.value,
+            )
+            val raw = repository.queryEventsForDay(
+                date = day,
+                zone = dayZone,
+                visibleCalendarIds = filter,
+            ).events
+            val appTaskIds = AppTaskMarker.markedEventIds(
+                getApplication<Application>().contentResolver,
+                raw.map { it.eventId },
+            )
+            raw.filterNot { it.isHiddenExchangeTask(hideTaskCalendars, appTaskIds) }
         }
+
+    private suspend fun loadWeekEvents(weekStart: LocalDate): List<CalendarEvent> {
+        val all = mutableListOf<CalendarEvent>()
+        for (offset in 0..6) {
+            all += loadDayEvents(weekStart.plusDays(offset.toLong()))
+        }
+        return all
+    }
+
+    private fun currentWeekStart(): LocalDate {
+        val today = LocalDate.now(dayZone)
+        val weekFields = WeekFields.of(Locale.forLanguageTag("ru"))
+        return today.with(weekFields.dayOfWeek(), 1)
+    }
+
+    private fun nextAssistantId(): Long {
+        assistantMessageSeq += 1
+        return assistantMessageSeq
+    }
+
+    private fun appendAssistant(item: AssistantChatItem) {
+        _assistantMessages.value = _assistantMessages.value + item
     }
 
     fun readVisibleCalendarsFilter(): Set<Long>? = _visibleCalendarsFilter.value
@@ -875,7 +1100,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         mainHandler.postDelayed({
             calendarReloadScheduled = false
             loadEventsForSelectedDay()
-            loadTasks()
         }, 450)
     }
 

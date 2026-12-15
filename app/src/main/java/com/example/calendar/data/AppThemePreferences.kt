@@ -12,6 +12,8 @@ enum class AppThemeMode {
 }
 
 enum class AppAccentColor {
+    /** Real accent: ink black (light) / near-white (dark) for Calendar + Tasks chrome. */
+    BLACK,
     RED,
     ORANGE,
     YELLOW,
@@ -21,6 +23,7 @@ enum class AppAccentColor {
     ;
 
     fun composeColor(dark: Boolean): Color = when (this) {
+        BLACK -> if (dark) Color(0xFFF4F4F5) else Color(0xFF111113)
         RED -> if (dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
         ORANGE -> if (dark) Color(0xFFFF9F0A) else Color(0xFFFF9500)
         YELLOW -> if (dark) Color(0xFFFFD60A) else Color(0xFFFFCC00)
@@ -29,7 +32,14 @@ enum class AppAccentColor {
         PURPLE -> if (dark) Color(0xFFBF5AF2) else Color(0xFFAF52DE)
     }
 
+    /** Contrasting ink on [composeColor] fills (chips, FAB, selected chrome). */
+    fun onComposeColor(dark: Boolean): Color = when (this) {
+        BLACK -> if (dark) Color(0xFF111113) else Color.White
+        else -> Color.White
+    }
+
     fun argb(): Int = when (this) {
+        BLACK -> 0xFF111113.toInt()
         RED -> 0xFFFF3B30.toInt()
         ORANGE -> 0xFFFF9500.toInt()
         YELLOW -> 0xFFFFCC00.toInt()
@@ -40,6 +50,7 @@ enum class AppAccentColor {
 
     @StringRes
     fun labelRes(): Int = when (this) {
+        BLACK -> R.string.app_settings_accent_black
         RED -> R.string.app_settings_accent_red
         ORANGE -> R.string.app_settings_accent_orange
         YELLOW -> R.string.app_settings_accent_yellow

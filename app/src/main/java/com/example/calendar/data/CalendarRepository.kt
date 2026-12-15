@@ -1148,6 +1148,7 @@ class CalendarRepository(
                 CalendarContract.Events._ID,
                 CalendarContract.Events.TITLE,
                 CalendarContract.Events.EVENT_LOCATION,
+                CalendarContract.Events.DESCRIPTION,
             ),
             selection,
             arrayOf("0"),
@@ -1156,18 +1157,83 @@ class CalendarRepository(
             val idIdx = cursor.getColumnIndex(CalendarContract.Events._ID)
             val titleIdx = cursor.getColumnIndex(CalendarContract.Events.TITLE)
             val locIdx = cursor.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
+            val descIdx = cursor.getColumnIndex(CalendarContract.Events.DESCRIPTION)
             if (idIdx < 0) return@use
             while (cursor.moveToNext()) {
                 val title = if (titleIdx >= 0) cursor.getStringOrNull(titleIdx).orEmpty() else ""
                 val location = if (locIdx >= 0) cursor.getStringOrNull(locIdx).orEmpty() else ""
+                val description = if (descIdx >= 0) cursor.getStringOrNull(descIdx).orEmpty() else ""
                 if (title.contains(needle, ignoreCase = true) ||
-                    location.contains(needle, ignoreCase = true)
+                    location.contains(needle, ignoreCase = true) ||
+                    description.contains(needle, ignoreCase = true)
                 ) {
                     cursor.getLongOrNull(idIdx)?.let { ids.add(it) }
                 }
             }
         }
         return ids
+    }
+
+    /**
+     * Поиск по прошлым и будущим встречам (ассистент): title/location/description + вложения.
+     */
+    fun searchEventsAround(
+        query: String,
+        visibleCalendarIds: Set<Long>?,
+        zone: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate = LocalDate.now(),
+        lookbackYears: Long = SEARCH_LOOKBACK_YEARS,
+        lookaheadYears: Long = 1,
+        limit: Int = SEARCH_RESULT_LIMIT,
+    ): List<CalendarEvent> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return emptyList()
+        if (visibleCalendarIds != null && visibleCalendarIds.isEmpty()) return emptyList()
+
+        val matchingIds = linkedSetOf<Long>()
+        matchingIds += queryEventIdsByTitleOrLocation(needle, visibleCalendarIds)
+        matchingIds += runCatching {
+            queryEventIdsByTextColumns(
+                CalendarContract.Attendees.CONTENT_URI,
+                CalendarContract.Attendees.EVENT_ID,
+                listOf(
+                    CalendarContract.Attendees.ATTENDEE_NAME,
+                    CalendarContract.Attendees.ATTENDEE_EMAIL,
+                ),
+                needle,
+            )
+        }.getOrDefault(emptySet())
+        matchingIds += runCatching { queryEventIdsByAttachments(needle) }.getOrDefault(emptySet())
+        matchingIds += runCatching { queryEventIdsByExtendedAttachmentFields(needle) }.getOrDefault(emptySet())
+        matchingIds += runCatching { attachmentStore.searchEventIds(needle) }.getOrDefault(emptySet())
+        val visibleIds = filterEventIdsByVisibleCalendars(matchingIds, visibleCalendarIds)
+        if (visibleIds.isEmpty()) return emptyList()
+
+        val rangeStart = today.minusYears(lookbackYears)
+            .atStartOfDay(zone).toInstant().toEpochMilli()
+        val rangeEnd = today.plusYears(lookaheadYears)
+            .plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val results = LinkedHashMap<String, CalendarEvent>()
+        val calendarIdCache = mutableMapOf<Long, Long?>()
+        visibleIds.chunked(40).forEach { chunk ->
+            mergeInstancesForSearch(
+                eventIds = chunk,
+                rangeStart = rangeStart,
+                rangeEnd = rangeEnd,
+                visibleCalendarIds = visibleCalendarIds,
+                calendarIdCache = calendarIdCache,
+                results = results,
+            )
+        }
+        return attachAttendees(
+            results.values
+                .sortedWith(
+                    compareByDescending<CalendarEvent> {
+                        kotlin.math.abs(it.beginMillis - today.atStartOfDay(zone).toInstant().toEpochMilli())
+                    }.thenBy { it.title },
+                )
+                .take(limit),
+        )
     }
 
     private fun queryEventIdsByTextColumns(

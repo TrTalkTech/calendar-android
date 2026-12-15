@@ -48,3 +48,7 @@ venv/
 credentials.json
 google-services.json
 app/release/
+
+# Local-only / PII / agent handoff (never publish)
+0-feedback_from_users/
+tools/HANDOFF.md

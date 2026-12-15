@@ -11,49 +11,36 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.calendar.R
-import com.example.calendar.data.ACCOUNT_SLOT_COUNT
-import com.example.calendar.data.AccountSlots
 import com.example.calendar.data.AccountSlotsState
-import com.example.calendar.data.WritableCalendar
 import com.example.calendar.ui.theme.MacColors
 import kotlin.math.abs
 
@@ -109,28 +96,16 @@ fun Modifier.leftEdgeSwipeDrawerGesture(
     }
 }
 
-/** Настроенные/зарезервированные слоты + один первый свободный (для добавления), без 10 заглушек. */
+/** Настроенные/зарезервированные слоты (без пустого «добавить»). */
 internal fun slotsWithIndex(state: AccountSlotsState): List<Pair<Int, com.example.calendar.data.AccountSlot>> =
-    state.slots.withIndex().let { all ->
-        val kept = all
-            .filter { it.value.isConfigured || it.value.isReserved }
-            .map { it.index to it.value }
-        val firstFree = all
-            .firstOrNull { !it.value.isConfigured && !it.value.isReserved }
-            ?.let { it.index to it.value }
-        if (firstFree != null && kept.none { it.first == firstFree.first }) {
-            kept + firstFree
-        } else {
-            kept
-        }
-    }
+    state.slots.withIndex()
+        .filter { it.value.isConfigured || it.value.isReserved }
+        .map { it.index to it.value }
 
-/** Содержимое боковой панели: список карточек-аккаунтов, тап переключает активный. */
+/** Содержимое боковой панели: Профили и Настройки. */
 @Composable
 fun AccountDrawerOverlay(
-    state: AccountSlotsState,
-    calendars: List<WritableCalendar>,
-    onActivate: (Int) -> Unit,
+    onOpenProfiles: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -154,7 +129,7 @@ fun AccountDrawerOverlay(
             shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxHeight()
-                .fillMaxWidth(0.82f)
+                .fillMaxWidth(0.78f)
                 .graphicsLayer { translationX = -(1f - progress.value) * size.width }
                 .clickable(
                     indication = null,
@@ -165,154 +140,62 @@ fun AccountDrawerOverlay(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.calendars_accounts_title),
+                    text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleMedium,
-                    color = MacColors.primaryLabel,
+                    color = MacColors.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
-                val byId = calendars.associateBy { it.id }
-                val visibleSlots = slotsWithIndex(state)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    visibleSlots.forEach { (index, slot) ->
-                        val defaultCal = slot.defaultEventCalendarId?.let { byId[it] }
-                            ?: slot.eventCalendarIds.firstOrNull()?.let { byId[it] }
-                        AccountDrawerRow(
-                            index = index,
-                            title = defaultCal?.displayName?.ifBlank { null }
-                                ?: stringResource(R.string.calendars_slot_empty),
-                            subtitle = defaultCal?.accountName?.takeIf { it.isNotBlank() },
-                            selected = state.activeIndex == index && slot.isConfigured,
-                            enabled = slot.isConfigured,
-                            color = defaultCal?.color?.let { Color(it) },
-                            onClick = {
-                                if (slot.isConfigured) {
-                                    onActivate(index)
-                                    onDismiss()
-                                } else {
-                                    onOpenSettings()
-                                    onDismiss()
-                                }
-                            },
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            onOpenSettings()
-                            onDismiss()
-                        }
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = null,
-                        tint = MacColors.secondaryLabel,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.calendars_slot_editor_title),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MacColors.secondaryLabel,
-                        modifier = Modifier.padding(start = 10.dp),
-                    )
-                }
+                DrawerMenuRow(
+                    icon = Icons.Outlined.Person,
+                    label = stringResource(R.string.profiles_title),
+                    onClick = {
+                        onOpenProfiles()
+                        onDismiss()
+                    },
+                )
+                DrawerMenuRow(
+                    icon = Icons.Outlined.Settings,
+                    label = stringResource(R.string.app_settings_title),
+                    onClick = {
+                        onOpenSettings()
+                        onDismiss()
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun AccountDrawerRow(
-    index: Int,
-    title: String,
-    subtitle: String?,
-    selected: Boolean,
-    enabled: Boolean,
-    color: Color?,
+private fun DrawerMenuRow(
+    icon: ImageVector,
+    label: String,
     onClick: () -> Unit,
 ) {
-    val number = stringResource(R.string.calendars_slot_number, index + 1)
-    val selectLabel = stringResource(R.string.calendars_slot_activate, title)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) MacColors.contentBackground else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = selectLabel }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(
-                        color ?: MacColors.accentBlue,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = title.trim().take(1).uppercase().ifBlank { number.trimStart('№') },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                )
-            }
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(MacColors.accentBlue)
-                        .align(Alignment.BottomEnd),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(10.dp),
-                    )
-                }
-            }
-        }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) MacColors.primaryLabel else MacColors.secondaryLabel,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle != null && subtitle != title) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MacColors.secondaryLabel,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MacColors.accentBlue,
+            modifier = Modifier.size(24.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MacColors.primaryLabel,
+            modifier = Modifier.padding(start = 14.dp),
+        )
     }
 }

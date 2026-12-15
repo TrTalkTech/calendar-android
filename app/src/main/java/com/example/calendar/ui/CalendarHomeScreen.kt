@@ -39,6 +39,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -74,8 +75,13 @@ import com.example.calendar.data.AppAccentColor
 import com.example.calendar.data.AppThemeMode
 import com.example.calendar.data.CalendarEvent
 import com.example.calendar.data.CalendarEventWriter
-import com.example.calendar.data.CalendarTask
 import com.example.calendar.data.EventFormDraft
+import com.example.calendar.notex.NoteViewModel
+import com.example.calendar.notex.ui.LocalNoteTextSizeSp
+import com.example.calendar.notex.ui.NoteXTheme
+import com.example.calendar.notex.ui.TaskScreen
+import com.example.calendar.notex.ui.TasksScreen
+import com.example.calendar.notex.ui.ThemeMode as NoteXThemeMode
 import com.example.calendar.data.ProductionDay
 import com.example.calendar.ui.components.MonthCalendarGrid
 import com.example.calendar.ui.components.WeekDayStrip
@@ -177,16 +183,18 @@ fun CalendarHomeScreen(
     }
 
     var showAppSettingsSheet by remember { mutableStateOf(false) }
+    var showProfilesSheet by remember { mutableStateOf(false) }
     var showAccountDrawer by remember { mutableStateOf(false) }
-    var section by rememberSaveable { mutableStateOf(AppSection.Calendar) }
+    var section by rememberSaveable {
+        mutableStateOf(AppSection.Calendar)
+    }
     var monthEventsWeekStrip by rememberSaveable { mutableStateOf(true) }
     /** Режим недели/месяца для текущего месяца; чужой месяц с года его не затирает. */
     var currentMonthWeekStrip by rememberSaveable { mutableStateOf(true) }
     var showEventSearch by rememberSaveable { mutableStateOf(false) }
-    var showTaskSheet by remember { mutableStateOf(false) }
-    var viewingTask by remember { mutableStateOf<CalendarTask?>(null) }
-    var editingTask by remember { mutableStateOf<CalendarTask?>(null) }
-
+    val notesModel: NoteViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    var openTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(notesModel) { viewModel.bindNotes(notesModel) }
     LaunchedEffect(mode) {
         if (mode != CalendarMode.MonthDay) {
             showEventSheet = false
@@ -197,12 +205,9 @@ fun CalendarHomeScreen(
         }
     }
 
-    LaunchedEffect(section, hasCalendarPermission) {
-        if (section == AppSection.Settings && hasCalendarPermission) {
+    LaunchedEffect(showProfilesSheet, hasCalendarPermission) {
+        if (showProfilesSheet && hasCalendarPermission) {
             viewModel.refreshDeviceCalendars()
-        }
-        if (section == AppSection.Tasks && hasCalendarPermission) {
-            viewModel.loadTasks()
         }
     }
 
@@ -219,13 +224,9 @@ fun CalendarHomeScreen(
     val eventSearchQuery by viewModel.eventSearchQuery.collectAsStateWithLifecycle()
     val eventSearchResults by viewModel.eventSearchResults.collectAsStateWithLifecycle()
     val eventSearchLoading by viewModel.eventSearchLoading.collectAsStateWithLifecycle()
-    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
-    val tasksLoading by viewModel.tasksLoading.collectAsStateWithLifecycle()
-    val refreshingTasks by viewModel.isRefreshingTasks.collectAsStateWithLifecycle()
+    val assistantMessages by viewModel.assistantMessages.collectAsStateWithLifecycle()
+    val assistantBusy by viewModel.assistantBusy.collectAsStateWithLifecycle()
     val accountSlots by viewModel.accountSlots.collectAsStateWithLifecycle()
-    val taskCalendars = remember(deviceCalendars, accountSlots) {
-        AccountSlots.taskFormCalendars(accountSlots, deviceCalendars)
-    }
     val today by viewModel.today.collectAsStateWithLifecycle()
     val productionCalendarEnabled by viewModel.productionCalendarEnabled.collectAsStateWithLifecycle()
     val showCancelledEvents by viewModel.showCancelledEvents.collectAsStateWithLifecycle()
@@ -272,49 +273,73 @@ fun CalendarHomeScreen(
                 )
             }
             when (section) {
-                AppSection.Tasks -> {
+                AppSection.Assistant -> {
                     if (!hasCalendarPermission) {
                         PermissionPlaceholder(
                             onGrantClick = { permissionLauncher.launch(calendarPermissions) },
                             modifier = Modifier.weight(1f),
                         )
                     } else {
-                        TasksScreen(
-                            tasks = tasks,
-                            today = today,
-                            hasTaskCalendar = taskCalendars.isNotEmpty(),
-                            loading = tasksLoading,
-                            refreshing = refreshingTasks,
-                            onRefresh = viewModel::refreshTasks,
-                            onAddClick = { showTaskSheet = true },
-                            onToggleDone = viewModel::setTaskDone,
-                            onOpenTask = { viewingTask = it },
-                            onDelete = viewModel::deleteTask,
+                        AssistantScreen(
+                            messages = assistantMessages,
+                            busy = assistantBusy,
+                            onSend = viewModel::submitAssistant,
+                            onConfirmEvent = { item -> viewModel.confirmAssistantEvent(item) },
+                            onOpenEvent = { event ->
+                                val eventDay = Instant.ofEpochMilli(event.beginMillis)
+                                    .atZone(ZoneId.systemDefault())
+                                    .toLocalDate()
+                                section = AppSection.Calendar
+                                viewModel.openMonthAt(eventDay)
+                                if (event.eventId >= 0) {
+                                    newEventSession++
+                                    sheetExistingEventId = event.eventId
+                                    sheetInstanceBeginMillis = event.beginMillis
+                                    sheetInstanceEndMillis = event.endMillis
+                                    sheetDraft = null
+                                    showEventSheet = true
+                                }
+                            },
+                            onOpenDay = { day ->
+                                section = AppSection.Calendar
+                                viewModel.openMonthAt(day)
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
                 }
 
-                AppSection.Settings -> {
-                    AppSettingsPage(
-                        themeMode = themeMode,
-                        onThemeModeChange = onThemeModeChange,
-                        accentColor = accentColor,
-                        onAccentColorChange = onAccentColorChange,
-                        hasReadPermission = hasCalendarPermission,
-                        onRequestReadPermission = { permissionLauncher.launch(calendarPermissions) },
-                        calendars = deviceCalendars,
-                        calendarsLoading = deviceCalendarsLoading,
-                        calendarsLoadFailed = deviceCalendarsLoadFailed,
-                        onRetryCalendarsLoad = viewModel::refreshDeviceCalendars,
-                        accountSlots = accountSlots,
-                        onAccountSlotsChange = viewModel::applyAccountSlots,
-                        productionCalendarEnabled = productionCalendarEnabled,
-                        onProductionCalendarEnabledChange = viewModel::setProductionCalendarEnabled,
-                        showCancelledEvents = showCancelledEvents,
-                        onShowCancelledEventsChange = viewModel::setShowCancelledEvents,
-                        modifier = Modifier.weight(1f),
-                    )
+                AppSection.Tasks -> {
+                    val noteTextSize by notesModel.noteTextSize.collectAsStateWithLifecycle()
+                    val noteTheme = when (themeMode) {
+                        AppThemeMode.LIGHT -> NoteXThemeMode.Light
+                        AppThemeMode.DARK -> NoteXThemeMode.Dark
+                        AppThemeMode.SYSTEM -> NoteXThemeMode.System
+                    }
+                    Box(Modifier.weight(1f).fillMaxSize()) {
+                        // Same Settings accent as Calendar chrome (including BLACK).
+                        NoteXTheme(
+                            mode = noteTheme,
+                            applySystemBars = false,
+                            accentColor = accentColor,
+                        ) {
+                            CompositionLocalProvider(LocalNoteTextSizeSp provides noteTextSize) {
+                                val taskId = openTaskId
+                                if (taskId != null) {
+                                    TaskScreen(
+                                        model = notesModel,
+                                        id = taskId,
+                                        onBack = { openTaskId = null },
+                                    )
+                                } else {
+                                    TasksScreen(
+                                        model = notesModel,
+                                        onOpen = { openTaskId = it },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 AppSection.Calendar -> {
@@ -482,34 +507,6 @@ fun CalendarHomeScreen(
                     )
                 }
             }
-            viewingTask?.let { task ->
-                TaskViewDialog(
-                    task = task,
-                    onDismiss = { viewingTask = null },
-                    onEdit = { editingTask = task },
-                )
-            }
-            if ((showTaskSheet || editingTask != null) && hasCalendarPermission) {
-                NewTaskDialog(
-                    calendars = taskCalendars,
-                    preferredTaskCalendarId = AccountSlots.preferredWriteTaskCalendarId(
-                        accountSlots,
-                        deviceCalendars,
-                    ),
-                    initialDate = selectedDate,
-                    existingTask = editingTask,
-                    onDismiss = {
-                        showTaskSheet = false
-                        editingTask = null
-                    },
-                    onSaved = {
-                        showTaskSheet = false
-                        editingTask = null
-                        viewingTask = null
-                        viewModel.reloadTasksAfterCalendarWrite()
-                    },
-                )
-            }
             if (showEventSearch && hasCalendarPermission) {
                 EventSearchDialog(
                     query = eventSearchQuery,
@@ -541,31 +538,31 @@ fun CalendarHomeScreen(
             }
             if (showAccountDrawer) {
                 AccountDrawerOverlay(
-                    state = accountSlots,
-                    calendars = deviceCalendars,
-                    onActivate = { index ->
-                        viewModel.applyAccountSlots(AccountSlots.setActive(accountSlots, index))
-                    },
-                    onOpenSettings = {
-                        section = AppSection.Settings
-                    },
+                    onOpenProfiles = { showProfilesSheet = true },
+                    onOpenSettings = { showAppSettingsSheet = true },
                     onDismiss = { showAccountDrawer = false },
                 )
             }
-            if (showAppSettingsSheet) {
-                AppSettingsSheet(
-                    themeMode = themeMode,
-                    onThemeModeChange = onThemeModeChange,
-                    accentColor = accentColor,
-                    onAccentColorChange = onAccentColorChange,
+            if (showProfilesSheet) {
+                ProfilesSheet(
                     hasReadPermission = hasCalendarPermission,
                     onRequestReadPermission = { permissionLauncher.launch(calendarPermissions) },
                     calendars = deviceCalendars,
                     calendarsLoading = deviceCalendarsLoading,
                     calendarsLoadFailed = deviceCalendarsLoadFailed,
                     onRetryCalendarsLoad = viewModel::refreshDeviceCalendars,
-                    accountSlots = accountSlots,
-                    onAccountSlotsChange = viewModel::applyAccountSlots,
+                    slots = accountSlots,
+                    onSlotsChange = viewModel::applyAccountSlots,
+                    onDismiss = { showProfilesSheet = false },
+                )
+            }
+            if (showAppSettingsSheet) {
+                AppSettingsSheet(
+                    notesModel = notesModel,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    accentColor = accentColor,
+                    onAccentColorChange = onAccentColorChange,
                     productionCalendarEnabled = productionCalendarEnabled,
                     onProductionCalendarEnabledChange = viewModel::setProductionCalendarEnabled,
                     showCancelledEvents = showCancelledEvents,
