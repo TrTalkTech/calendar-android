@@ -177,8 +177,11 @@ fun CalendarHomeScreen(
     }
 
     var showAppSettingsSheet by remember { mutableStateOf(false) }
+    var showProfilesSheet by remember { mutableStateOf(false) }
     var showAccountDrawer by remember { mutableStateOf(false) }
-    var section by rememberSaveable { mutableStateOf(AppSection.Calendar) }
+    var section by rememberSaveable {
+        mutableStateOf(AppSection.Calendar)
+    }
     var monthEventsWeekStrip by rememberSaveable { mutableStateOf(true) }
     /** Режим недели/месяца для текущего месяца; чужой месяц с года его не затирает. */
     var currentMonthWeekStrip by rememberSaveable { mutableStateOf(true) }
@@ -186,7 +189,6 @@ fun CalendarHomeScreen(
     var showTaskSheet by remember { mutableStateOf(false) }
     var viewingTask by remember { mutableStateOf<CalendarTask?>(null) }
     var editingTask by remember { mutableStateOf<CalendarTask?>(null) }
-
     LaunchedEffect(mode) {
         if (mode != CalendarMode.MonthDay) {
             showEventSheet = false
@@ -198,11 +200,14 @@ fun CalendarHomeScreen(
     }
 
     LaunchedEffect(section, hasCalendarPermission) {
-        if (section == AppSection.Settings && hasCalendarPermission) {
-            viewModel.refreshDeviceCalendars()
-        }
-        if (section == AppSection.Tasks && hasCalendarPermission) {
+        if ((section == AppSection.Tasks || section == AppSection.Assistant) && hasCalendarPermission) {
             viewModel.loadTasks()
+        }
+    }
+
+    LaunchedEffect(showProfilesSheet, hasCalendarPermission) {
+        if (showProfilesSheet && hasCalendarPermission) {
+            viewModel.refreshDeviceCalendars()
         }
     }
 
@@ -222,6 +227,8 @@ fun CalendarHomeScreen(
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val tasksLoading by viewModel.tasksLoading.collectAsStateWithLifecycle()
     val refreshingTasks by viewModel.isRefreshingTasks.collectAsStateWithLifecycle()
+    val assistantMessages by viewModel.assistantMessages.collectAsStateWithLifecycle()
+    val assistantBusy by viewModel.assistantBusy.collectAsStateWithLifecycle()
     val accountSlots by viewModel.accountSlots.collectAsStateWithLifecycle()
     val taskCalendars = remember(deviceCalendars, accountSlots) {
         AccountSlots.taskFormCalendars(accountSlots, deviceCalendars)
@@ -272,6 +279,42 @@ fun CalendarHomeScreen(
                 )
             }
             when (section) {
+                AppSection.Assistant -> {
+                    if (!hasCalendarPermission) {
+                        PermissionPlaceholder(
+                            onGrantClick = { permissionLauncher.launch(calendarPermissions) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        AssistantScreen(
+                            messages = assistantMessages,
+                            busy = assistantBusy,
+                            onSend = viewModel::submitAssistant,
+                            onConfirmEvent = { item -> viewModel.confirmAssistantEvent(item) },
+                            onOpenEvent = { event ->
+                                val eventDay = Instant.ofEpochMilli(event.beginMillis)
+                                    .atZone(ZoneId.systemDefault())
+                                    .toLocalDate()
+                                section = AppSection.Calendar
+                                viewModel.openMonthAt(eventDay)
+                                if (event.eventId >= 0) {
+                                    newEventSession++
+                                    sheetExistingEventId = event.eventId
+                                    sheetInstanceBeginMillis = event.beginMillis
+                                    sheetInstanceEndMillis = event.endMillis
+                                    sheetDraft = null
+                                    showEventSheet = true
+                                }
+                            },
+                            onOpenDay = { day ->
+                                section = AppSection.Calendar
+                                viewModel.openMonthAt(day)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
                 AppSection.Tasks -> {
                     if (!hasCalendarPermission) {
                         PermissionPlaceholder(
@@ -293,28 +336,6 @@ fun CalendarHomeScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                }
-
-                AppSection.Settings -> {
-                    AppSettingsPage(
-                        themeMode = themeMode,
-                        onThemeModeChange = onThemeModeChange,
-                        accentColor = accentColor,
-                        onAccentColorChange = onAccentColorChange,
-                        hasReadPermission = hasCalendarPermission,
-                        onRequestReadPermission = { permissionLauncher.launch(calendarPermissions) },
-                        calendars = deviceCalendars,
-                        calendarsLoading = deviceCalendarsLoading,
-                        calendarsLoadFailed = deviceCalendarsLoadFailed,
-                        onRetryCalendarsLoad = viewModel::refreshDeviceCalendars,
-                        accountSlots = accountSlots,
-                        onAccountSlotsChange = viewModel::applyAccountSlots,
-                        productionCalendarEnabled = productionCalendarEnabled,
-                        onProductionCalendarEnabledChange = viewModel::setProductionCalendarEnabled,
-                        showCancelledEvents = showCancelledEvents,
-                        onShowCancelledEventsChange = viewModel::setShowCancelledEvents,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
 
                 AppSection.Calendar -> {
@@ -541,15 +562,22 @@ fun CalendarHomeScreen(
             }
             if (showAccountDrawer) {
                 AccountDrawerOverlay(
-                    state = accountSlots,
-                    calendars = deviceCalendars,
-                    onActivate = { index ->
-                        viewModel.applyAccountSlots(AccountSlots.setActive(accountSlots, index))
-                    },
-                    onOpenSettings = {
-                        section = AppSection.Settings
-                    },
+                    onOpenProfiles = { showProfilesSheet = true },
+                    onOpenSettings = { showAppSettingsSheet = true },
                     onDismiss = { showAccountDrawer = false },
+                )
+            }
+            if (showProfilesSheet) {
+                ProfilesSheet(
+                    hasReadPermission = hasCalendarPermission,
+                    onRequestReadPermission = { permissionLauncher.launch(calendarPermissions) },
+                    calendars = deviceCalendars,
+                    calendarsLoading = deviceCalendarsLoading,
+                    calendarsLoadFailed = deviceCalendarsLoadFailed,
+                    onRetryCalendarsLoad = viewModel::refreshDeviceCalendars,
+                    slots = accountSlots,
+                    onSlotsChange = viewModel::applyAccountSlots,
+                    onDismiss = { showProfilesSheet = false },
                 )
             }
             if (showAppSettingsSheet) {
@@ -558,14 +586,6 @@ fun CalendarHomeScreen(
                     onThemeModeChange = onThemeModeChange,
                     accentColor = accentColor,
                     onAccentColorChange = onAccentColorChange,
-                    hasReadPermission = hasCalendarPermission,
-                    onRequestReadPermission = { permissionLauncher.launch(calendarPermissions) },
-                    calendars = deviceCalendars,
-                    calendarsLoading = deviceCalendarsLoading,
-                    calendarsLoadFailed = deviceCalendarsLoadFailed,
-                    onRetryCalendarsLoad = viewModel::refreshDeviceCalendars,
-                    accountSlots = accountSlots,
-                    onAccountSlotsChange = viewModel::applyAccountSlots,
                     productionCalendarEnabled = productionCalendarEnabled,
                     onProductionCalendarEnabledChange = viewModel::setProductionCalendarEnabled,
                     showCancelledEvents = showCancelledEvents,

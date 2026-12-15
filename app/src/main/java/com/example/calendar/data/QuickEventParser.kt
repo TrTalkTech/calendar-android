@@ -1,0 +1,469 @@
+package com.example.calendar.data
+
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
+
+data class ParsedQuickEvent(
+    val title: String,
+    val start: LocalDateTime,
+    val end: LocalDateTime,
+    val allDay: Boolean = false,
+    val attendees: List<EventInvitee> = emptyList(),
+    val recognizedDate: Boolean = false,
+    val recognizedTime: Boolean = false,
+    val recognizedDuration: Boolean = false,
+)
+
+/**
+ * Локальный RU NL → черновик встречи. Без LLM: даты/время/длительность вырезаются правилами,
+ * остаток фразы становится заголовком.
+ *
+ * Границы слов — через [RuRegex] (Android не принимает `(?iU)\\b`).
+ */
+object QuickEventParser {
+
+    private val locale = Locale.forLanguageTag("ru")
+    private val w = RuRegex.W
+
+    private val timeRangePattern = Regex(
+        """(?iu)(?:(?<!$w)с\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(?:до|[-–—])\s*(\d{1,2})(?:[:.](\d{2}))?(?!$w)""",
+    )
+    private val timePattern = Regex(
+        """(?iu)(?:(?<!$w)в\s+)?(\d{1,2})(?:[:.](\d{2}))?(?:\s*(?:час(?:а|ов)?|ч\.?))?(?!$w)""",
+    )
+    private val relativeInDays = RuRegex.word("""(?:через|в)\s+(\d+)\s*(?:день|дня|дней)""")
+    private val throughHours = RuRegex.word("""через\s+(\d+)\s*(?:час(?:а|ов)?|ч\.?)""")
+    private val throughOneHour = RuRegex.word("""через\s+(час|часик)""")
+    private val throughMinutes = RuRegex.word("""через\s+(\d+)\s*(?:минут(?:ы|у)?|мин\.?)""")
+    private val durationHoursPattern = RuRegex.word(
+        """на\s+(\d+(?:[.,]\d+)?)\s*(?:час(?:а|ов)?|ч\.?)""",
+    )
+    private val durationOneHourPattern = RuRegex.word("""на\s+(час|часик)""")
+    private val durationHalfHourPattern = RuRegex.word("""на\s+полчаса""")
+    private val durationMinutesPattern = RuRegex.word(
+        """на\s+(\d+)\s*(?:минут(?:ы|у)?|мин\.?)""",
+    )
+    private val withPerson = RuRegex.word(
+        """с\s+([А-Яа-яA-Za-zЁё][\p{L}\p{N}_.\-]{1,40})""",
+    )
+    private val numericDate = Regex(
+        """(?iu)(?<!$w)(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?!$w)""",
+    )
+    private val namedDate = Regex(
+        """(?iu)(?<!$w)(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+(\d{4}))?(?!$w)""",
+    )
+
+    private val monthGenitive = mapOf(
+        "января" to 1, "февраля" to 2, "марта" to 3, "апреля" to 4,
+        "мая" to 5, "июня" to 6, "июля" to 7, "августа" to 8,
+        "сентября" to 9, "октября" to 10, "ноября" to 11, "декабря" to 12,
+    )
+
+    private val weekdayWords = mapOf(
+        "понедельник" to DayOfWeek.MONDAY,
+        "вторник" to DayOfWeek.TUESDAY,
+        "среду" to DayOfWeek.WEDNESDAY,
+        "среда" to DayOfWeek.WEDNESDAY,
+        "четверг" to DayOfWeek.THURSDAY,
+        "пятницу" to DayOfWeek.FRIDAY,
+        "пятница" to DayOfWeek.FRIDAY,
+        "субботу" to DayOfWeek.SATURDAY,
+        "суббота" to DayOfWeek.SATURDAY,
+        "воскресенье" to DayOfWeek.SUNDAY,
+    )
+
+    private val weekdayShort = mapOf(
+        "пн" to DayOfWeek.MONDAY,
+        "вт" to DayOfWeek.TUESDAY,
+        "ср" to DayOfWeek.WEDNESDAY,
+        "чт" to DayOfWeek.THURSDAY,
+        "пт" to DayOfWeek.FRIDAY,
+        "сб" to DayOfWeek.SATURDAY,
+        "вс" to DayOfWeek.SUNDAY,
+    )
+
+    private val meetingTypeWords = listOf(
+        "встречу", "встреча", "митинг", "созвон", "совещание", "совещания",
+    )
+
+    fun parse(
+        text: String,
+        now: LocalDateTime = LocalDateTime.now(),
+        contacts: List<EventInvitee> = emptyList(),
+    ): ParsedQuickEvent? {
+        val raw = text.trim()
+        if (raw.isEmpty()) return null
+        var working = raw
+        var date = now.toLocalDate()
+        var recognizedDate = false
+        var recognizedTime = false
+        var recognizedDuration = false
+        var titleFallback: String? = null
+        for (word in meetingTypeWords) {
+            if (RuRegex.containsWord(working, word)) {
+                titleFallback = when {
+                    word.startsWith("созвон") -> "Созвон"
+                    word.startsWith("митинг") -> "Митинг"
+                    word.startsWith("совещани") -> "Совещание"
+                    else -> "Встреча"
+                }
+                break
+            }
+        }
+
+        // Relative "через N …" / "в N дня"
+        throughOneHour.find(working)?.let { match ->
+            val start = now.plusHours(1).withSecond(0).withNano(0)
+            working = working.replace(match.value, " ")
+            return finish(
+                working = working,
+                start = start,
+                durationMinutes = 60,
+                recognizedDate = true,
+                recognizedTime = true,
+                recognizedDuration = false,
+                titleFallback = titleFallback,
+                contacts = contacts,
+                now = now,
+            )
+        }
+        throughHours.find(working)?.let { match ->
+            val hours = match.groupValues[1].toLongOrNull() ?: return@let
+            val start = now.plusHours(hours).withSecond(0).withNano(0)
+            working = working.replace(match.value, " ")
+            return finish(
+                working = working,
+                start = start,
+                durationMinutes = 60,
+                recognizedDate = true,
+                recognizedTime = true,
+                recognizedDuration = false,
+                titleFallback = titleFallback,
+                contacts = contacts,
+                now = now,
+            )
+        }
+        throughMinutes.find(working)?.let { match ->
+            val minutes = match.groupValues[1].toLongOrNull() ?: return@let
+            val start = now.plusMinutes(minutes).withSecond(0).withNano(0)
+            working = working.replace(match.value, " ")
+            return finish(
+                working = working,
+                start = start,
+                durationMinutes = 60,
+                recognizedDate = true,
+                recognizedTime = true,
+                recognizedDuration = false,
+                titleFallback = titleFallback,
+                contacts = contacts,
+                now = now,
+            )
+        }
+        relativeInDays.find(working)?.let { match ->
+            val days = match.groupValues[1].toLongOrNull() ?: return@let
+            date = now.toLocalDate().plusDays(days)
+            recognizedDate = true
+            working = working.replace(match.value, " ")
+        }
+
+        when {
+            RuRegex.containsWord(working, "послезавтра") -> {
+                date = now.toLocalDate().plusDays(2)
+                recognizedDate = true
+                working = working.replace(RuRegex.word("послезавтра"), " ")
+            }
+            RuRegex.containsWord(working, "завтра") -> {
+                date = now.toLocalDate().plusDays(1)
+                recognizedDate = true
+                working = working.replace(RuRegex.word("завтра"), " ")
+            }
+            RuRegex.containsWord(working, "сегодня") -> {
+                date = now.toLocalDate()
+                recognizedDate = true
+                working = working.replace(RuRegex.word("сегодня"), " ")
+            }
+            else -> {
+                namedDate.find(working)?.let { match ->
+                    val day = match.groupValues[1].toIntOrNull() ?: return@let
+                    val month = monthGenitive[match.groupValues[2].lowercase(locale)] ?: return@let
+                    val year = match.groupValues.getOrNull(3)?.toIntOrNull()
+                        ?: inferYear(now.toLocalDate(), month, day)
+                    if (isValidDate(year, month, day)) {
+                        date = LocalDate.of(year, month, day)
+                        recognizedDate = true
+                        working = working.replace(match.value, " ")
+                    }
+                } ?: numericDate.find(working)?.let { match ->
+                    val day = match.groupValues[1].toIntOrNull() ?: return@let
+                    val month = match.groupValues[2].toIntOrNull() ?: return@let
+                    val yearRaw = match.groupValues.getOrNull(3)
+                    val year = when {
+                        yearRaw.isNullOrBlank() -> inferYear(now.toLocalDate(), month, day)
+                        yearRaw.length == 2 -> 2000 + yearRaw.toInt()
+                        else -> yearRaw.toInt()
+                    }
+                    if (isValidDate(year, month, day)) {
+                        date = LocalDate.of(year, month, day)
+                        recognizedDate = true
+                        working = working.replace(match.value, " ")
+                    }
+                } ?: run {
+                    for ((word, dow) in weekdayWords) {
+                        if (RuRegex.containsWord(working, word)) {
+                            date = nextOrSame(now.toLocalDate(), dow)
+                            recognizedDate = true
+                            working = working.replace(RuRegex.word("""(?:в\s+)?$word"""), " ")
+                            break
+                        }
+                    }
+                    if (!recognizedDate) {
+                        for ((word, dow) in weekdayShort) {
+                            if (RuRegex.containsWord(working, word)) {
+                                date = nextOrSame(now.toLocalDate(), dow)
+                                recognizedDate = true
+                                working = working.replace(RuRegex.word("""(?:в\s+)?$word"""), " ")
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var durationMinutes = 60
+        durationHoursPattern.find(working)?.let { match ->
+            val hours = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: 1.0
+            durationMinutes = (hours * 60).toInt().coerceAtLeast(15)
+            recognizedDuration = true
+            working = working.replace(match.value, " ")
+        }
+        durationOneHourPattern.find(working)?.let { match ->
+            durationMinutes = 60
+            recognizedDuration = true
+            working = working.replace(match.value, " ")
+        }
+        durationHalfHourPattern.find(working)?.let { match ->
+            durationMinutes = 30
+            recognizedDuration = true
+            working = working.replace(match.value, " ")
+        }
+        durationMinutesPattern.find(working)?.let { match ->
+            durationMinutes = match.groupValues[1].toIntOrNull()?.coerceAtLeast(5) ?: durationMinutes
+            recognizedDuration = true
+            working = working.replace(match.value, " ")
+        }
+
+        var time: LocalTime? = null
+        var endTime: LocalTime? = null
+
+        when {
+            RuRegex.containsWord(working, "полдень") || RuRegex.word("в\\s+полдень").containsMatchIn(working) -> {
+                time = LocalTime.of(12, 0)
+                recognizedTime = true
+                working = working.replace(RuRegex.word("""(?:в\s+)?полдень"""), " ")
+            }
+            RuRegex.containsWord(working, "утром") -> {
+                time = LocalTime.of(9, 0)
+                recognizedTime = true
+                working = working.replace(RuRegex.word("утром"), " ")
+            }
+            RuRegex.word("""днём|днем""").containsMatchIn(working) -> {
+                time = LocalTime.of(13, 0)
+                recognizedTime = true
+                working = working.replace(RuRegex.word("""днём|днем"""), " ")
+            }
+            RuRegex.containsWord(working, "вечером") -> {
+                time = LocalTime.of(19, 0)
+                recognizedTime = true
+                working = working.replace(RuRegex.word("вечером"), " ")
+            }
+        }
+
+        timeRangePattern.find(working)?.let { match ->
+            val h1 = match.groupValues[1].toIntOrNull() ?: return@let
+            val m1 = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            val h2 = match.groupValues[3].toIntOrNull() ?: return@let
+            val m2 = match.groupValues.getOrNull(4)?.toIntOrNull() ?: 0
+            if (h1 in 0..23 && m1 in 0..59 && h2 in 0..23 && m2 in 0..59) {
+                time = LocalTime.of(h1, m1)
+                endTime = LocalTime.of(h2, m2)
+                recognizedTime = true
+                recognizedDuration = true
+                working = working.replace(match.value, " ")
+            }
+        }
+
+        // «в 7 вечера» → 19:00
+        Regex("""(?iu)(?:(?<!$w)в\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*вечера(?!$w)""").find(working)?.let { match ->
+            val hour = match.groupValues[1].toIntOrNull() ?: return@let
+            val minute = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            if (hour in 1..12 && minute in 0..59) {
+                val h24 = if (hour == 12) 12 else hour + 12
+                time = LocalTime.of(h24, minute)
+                recognizedTime = true
+                working = working.replace(match.value, " ")
+            }
+        }
+
+        if (endTime == null) {
+            timePattern.findAll(working).toList().lastOrNull()?.let { match ->
+                val hour = match.groupValues[1].toIntOrNull() ?: return@let
+                val minute = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+                if (hour in 0..23 && minute in 0..59) {
+                    val after = working.substring(match.range.last + 1)
+                    // «в 3 дня» already handled; leftover «дня» after time → skip
+                    if (Regex("""(?iu)^\s*(?:день|дня|дней)(?!$w)""").containsMatchIn(after) &&
+                        !match.value.contains(":")
+                    ) {
+                        return@let
+                    }
+                    val hasPrefixV = match.value.lowercase(locale).trimStart().startsWith("в")
+                    val hasMinutes = match.groupValues.getOrNull(2)?.isNotBlank() == true
+                    val hasHourWord = match.value.contains("час", ignoreCase = true) ||
+                        RuRegex.word("""ч\.?""").containsMatchIn(match.value)
+                    if (hasPrefixV || hasMinutes || hasHourWord || hour >= 8) {
+                        time = LocalTime.of(hour, minute)
+                        recognizedTime = true
+                        working = working.replace(match.value, " ")
+                    }
+                }
+            }
+        }
+
+        val attendees = mutableListOf<EventInvitee>()
+        withPerson.findAll(working).forEach { match ->
+            val name = match.groupValues[1].trim()
+            if (name.equals("командой", ignoreCase = true) ||
+                name.equals("команда", ignoreCase = true)
+            ) {
+                working = working.replace(match.value, " ")
+                return@forEach
+            }
+            val contact = contacts.firstOrNull {
+                it.name?.contains(name, ignoreCase = true) == true ||
+                    it.email.substringBefore('@').contains(name, ignoreCase = true)
+            }
+            attendees += contact ?: EventInvitee(email = "", name = name)
+            working = working.replace(match.value, " ")
+        }
+
+        working = working
+            .replace(RuRegex.word("""создай|создать|добавь|добавить|назначь|назначить"""), " ")
+            .replace(RuRegex.word("""встречу|встреча|митинг|созвон|совещание|совещания"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', ',', '.', '!', '?', '—', '-', ':')
+
+        val title = working.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(locale) else it.toString()
+        }.ifBlank {
+            titleFallback
+                ?: if (recognizedDate || recognizedTime || endTime != null) "Встреча" else return null
+        }
+
+        val resolvedTime = time ?: run {
+            val nextHour = now.toLocalTime()
+                .plusHours(1)
+                .withMinute(0)
+                .withSecond(0)
+                .withNano(0)
+            LocalTime.of(nextHour.hour.coerceIn(0, 23), 0)
+        }
+
+        var start = LocalDateTime.of(date, resolvedTime)
+        if (!recognizedDate && start.isBefore(now)) {
+            start = start.plusDays(1)
+        }
+        val end = when {
+            endTime != null -> {
+                var endDt = LocalDateTime.of(date, endTime)
+                if (!endDt.isAfter(start)) endDt = endDt.plusDays(1)
+                endDt
+            }
+            else -> start.plusMinutes(durationMinutes.toLong())
+        }
+        return ParsedQuickEvent(
+            title = title,
+            start = start,
+            end = end,
+            attendees = attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
+            recognizedDate = recognizedDate,
+            recognizedTime = recognizedTime || time != null,
+            recognizedDuration = recognizedDuration,
+        )
+    }
+
+    fun toDraft(parsed: ParsedQuickEvent, calendarId: Long?): EventFormDraft =
+        EventFormDraft(
+            title = parsed.title,
+            location = "",
+            notes = "",
+            url = "",
+            allDay = parsed.allDay,
+            start = parsed.start,
+            end = parsed.end,
+            calendarId = calendarId,
+            // Keep name-only invitees on the confirm card; writer filters blank emails.
+            attendees = parsed.attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
+        )
+
+    private fun finish(
+        working: String,
+        start: LocalDateTime,
+        durationMinutes: Int,
+        recognizedDate: Boolean,
+        recognizedTime: Boolean,
+        recognizedDuration: Boolean,
+        titleFallback: String?,
+        contacts: List<EventInvitee>,
+        now: LocalDateTime,
+    ): ParsedQuickEvent? {
+        var rest = working
+        val attendees = mutableListOf<EventInvitee>()
+        withPerson.findAll(rest).forEach { match ->
+            val name = match.groupValues[1].trim()
+            if (name.equals("командой", ignoreCase = true) || name.equals("команда", ignoreCase = true)) {
+                rest = rest.replace(match.value, " ")
+                return@forEach
+            }
+            val contact = contacts.firstOrNull {
+                it.name?.contains(name, ignoreCase = true) == true ||
+                    it.email.substringBefore('@').contains(name, ignoreCase = true)
+            }
+            attendees += contact ?: EventInvitee(email = "", name = name)
+            rest = rest.replace(match.value, " ")
+        }
+        rest = rest
+            .replace(RuRegex.word("""создай|создать|добавь|добавить|назначь|назначить"""), " ")
+            .replace(RuRegex.word("""встречу|встреча|митинг|созвон|совещание|совещания"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', ',', '.', '!', '?', '—', '-', ':')
+        val title = rest.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(locale) else it.toString()
+        }.ifBlank { titleFallback ?: return null }
+        return ParsedQuickEvent(
+            title = title,
+            start = start,
+            end = start.plusMinutes(durationMinutes.toLong()),
+            attendees = attendees.filter { it.email.isNotBlank() || !it.name.isNullOrBlank() },
+            recognizedDate = recognizedDate,
+            recognizedTime = recognizedTime,
+            recognizedDuration = recognizedDuration,
+        )
+    }
+
+    private fun inferYear(today: LocalDate, month: Int, day: Int): Int {
+        val candidate = runCatching { LocalDate.of(today.year, month, day) }.getOrNull()
+            ?: return today.year
+        return if (candidate.isBefore(today.minusDays(30))) today.year + 1 else today.year
+    }
+
+    private fun isValidDate(year: Int, month: Int, day: Int): Boolean =
+        runCatching { LocalDate.of(year, month, day) }.isSuccess
+
+    private fun nextOrSame(from: LocalDate, day: DayOfWeek): LocalDate =
+        from.with(TemporalAdjusters.nextOrSame(day))
+}
